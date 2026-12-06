@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#f7f7fb">
   <meta name="description" content="Daymark is a personal planner for to-dos, deadlines, and calendar events.">
   <title>Daymark · Tasks</title>
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=3">
   <script src="firebase-config.js?v=2" defer></script>
-  <script src="app.js?v=2" defer></script>
+  <script src="app.js?v=3" defer></script>
 </head>
 <body>
   <div class="shell">
@@ -83,28 +83,41 @@
             </div>
           </div>
           <div class="calendar-layout">
-            <section class="panel calendar-panel" aria-labelledby="month-title">
+            <section class="panel calendar-panel" aria-labelledby="calendar-period">
               <div class="panel-header calendar-header">
-                <h2 id="month-title" aria-live="polite"></h2>
+                <h2 id="calendar-period" aria-live="polite"></h2>
                 <div class="calendar-controls">
-                  <button type="button" class="button secondary" id="calendar-today">Today</button>
-                  <div class="calendar-stepper">
-                    <button type="button" class="icon-button" id="previous-month" aria-label="Previous month"><span data-icon="left"></span></button>
-                    <button type="button" class="icon-button" id="next-month" aria-label="Next month"><span data-icon="right"></span></button>
+                  <div class="segmented" id="calendar-views" role="group" aria-label="Calendar view">
+                    <button type="button" data-calendar-view="day" aria-pressed="false">Day</button>
+                    <button type="button" data-calendar-view="week" aria-pressed="false">Week</button>
+                    <button type="button" data-calendar-view="month" aria-pressed="true">Month</button>
+                  </div>
+                  <div class="calendar-navigation">
+                    <button type="button" class="button secondary" id="calendar-today">Today</button>
+                    <div class="calendar-stepper">
+                      <button type="button" class="icon-button" id="calendar-previous" aria-label="Previous month"><span data-icon="left"></span></button>
+                      <button type="button" class="icon-button" id="calendar-next" aria-label="Next month"><span data-icon="right"></span></button>
+                    </div>
                   </div>
                 </div>
               </div>
-              <div class="calendar-weekdays" aria-hidden="true"><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span></div>
-              <div class="calendar-grid" id="calendar-grid" role="group" aria-label="Days of the month"></div>
+              <div id="calendar-month">
+                <div class="calendar-weekdays" aria-hidden="true"><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span></div>
+                <div class="calendar-grid" id="calendar-grid" role="group" aria-label="Days of the month"></div>
+              </div>
+              <div class="timeline-scroll" id="calendar-timeline" role="region" aria-label="Hourly calendar" tabindex="0" hidden>
+                <div class="timeline-content" id="timeline-content"></div>
+              </div>
               <div class="calendar-legend">
                 <span><i class="legend-dot task-dot"></i>Task deadline</span>
                 <span><i class="legend-dot session-dot"></i>Task session</span>
                 <span><i class="legend-dot event-dot"></i>Event</span>
+                <span><i class="legend-dot focus-dot"></i>Focus time</span>
               </div>
             </section>
             <section class="panel agenda-panel" aria-labelledby="agenda-title">
               <div class="panel-header agenda-header">
-                <div><h2 id="agenda-title" aria-live="polite"></h2><p id="agenda-subtitle"></p></div>
+                <div><h2 id="agenda-title" tabindex="-1" aria-live="polite"></h2><p id="agenda-subtitle"></p></div>
                 <button type="button" class="icon-button agenda-add" id="agenda-add" aria-label="Add event for the selected day"><span data-icon="plus"></span></button>
               </div>
               <div id="day-agenda"></div>

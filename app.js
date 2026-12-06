@@ -1,6 +1,7 @@
 "use strict";
 
 const STORE_KEY = "daymark.planner.v1";
+const MINUTES_PER_DAY = 24 * 60;
 const POMODORO_DURATIONS = { focus: 25 * 60_000, short: 5 * 60_000, long: 15 * 60_000 };
 const DEFAULT_POMODORO = {
   phase: "focus",
@@ -48,6 +49,7 @@ const dateFormat = {
   agenda: new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" }),
   month: new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric" }),
   monthShort: new Intl.DateTimeFormat("en-GB", { month: "short" }),
+  weekdayShort: new Intl.DateTimeFormat("en-GB", { weekday: "short" }),
   short: new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }),
   shortYear: new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" }),
 };
@@ -81,6 +83,7 @@ function inDateRange(date) {
 
 let today = dateKey(new Date());
 let selectedDate = today;
+let calendarMode = "month";
 let taskFilter = "all";
 let view = "tasks";
 let storageAvailable = true;
@@ -374,7 +377,14 @@ function refreshTaskTime(now = Date.now()) {
 function entryMeta(entry) {
   if (entry.kind === "session") return `Task session · ${eventTime(entry)}`;
   if (entry.kind === "event") return `Event · ${eventTime(entry)}`;
+  if (entry.kind === "focus") return `Focus time · ${eventTime(entry)}`;
   return entry.done ? "Completed task" : "Task deadline";
+}
+
+function compareEntries(a, b) {
+  return a.date.localeCompare(b.date) ||
+    (a.start || "").localeCompare(b.start || "") ||
+    a.title.localeCompare(b.title);
 }
 
 function datedEntries() {
@@ -387,11 +397,68 @@ function datedEntries() {
   return [
     ...state.tasks.filter((task) => task.date).map((task) => ({ ...task, kind: "task" })),
     ...events,
-  ].sort((a, b) =>
-    a.date.localeCompare(b.date) ||
-    (a.start || "").localeCompare(b.start || "") ||
-    a.title.localeCompare(b.title)
-  );
+  ];
+}
+
+function minuteOfDay(date) {
+  return date.getHours() * 60 + date.getMinutes() + date.getSeconds() / 60 + date.getMilliseconds() / 60_000;
+}
+
+function minuteFromTime(time) {
+  const [hours, minutes, seconds = 0] = time.split(":").map(Number);
+  return hours * 60 + minutes + seconds / 60;
+}
+
+function calendarTime(minutes, showSeconds = false) {
+  const seconds = Math.floor(minutes * 60 + 0.000001);
+  const parts = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60];
+  if (showSeconds) parts.push(seconds % 60);
+  return parts.map((part) => String(part).padStart(2, "0")).join(":");
+}
+
+function midnight(date) {
+  const start = new Date(date);
+  return start.setHours(0, 0, 0, 0);
+}
+
+function calendarFocusEntries(first, last, now) {
+  const taskTitles = new Map(state.tasks.map((task) => [task.id, task.title]));
+  const records = [...(state.focusSessions ?? [])];
+  const timer = pomodoroFor();
+  if (timer.phase === "focus" && timer.taskId) records.push(pausePomodoro(timer, now));
+
+  const from = midnight(first);
+  const until = Math.min(midnight(addDays(last, 1)), now);
+  const entries = [];
+  for (const { taskId, intervals } of records) {
+    if (!taskTitles.has(taskId)) continue;
+    for (const [start, end] of intervals) {
+      const limit = Math.min(end, until);
+      let cursor = Math.max(start, from);
+      while (cursor < limit) {
+        const date = new Date(cursor);
+        const dayEnd = midnight(addDays(date, 1));
+        const to = Math.min(limit, dayEnd);
+        const startMinute = minuteOfDay(date);
+        const endMinute = to === dayEnd ? MINUTES_PER_DAY : minuteOfDay(new Date(to));
+        const showSeconds = Math.floor(startMinute) === Math.floor(endMinute);
+        entries.push({
+          id: `${taskId}:${cursor}`,
+          taskId,
+          title: taskTitles.get(taskId),
+          kind: "focus",
+          date: dateKey(date),
+          start: calendarTime(startMinute, showSeconds),
+          end: calendarTime(endMinute, showSeconds),
+          startMinute,
+          // A focus interval can span the repeated hour when clocks go back.
+          endMinute: endMinute > startMinute ? endMinute : Math.min(MINUTES_PER_DAY, startMinute + (to - cursor) / 60_000),
+        });
+        cursor = to;
+      }
+    }
+  }
+  return entries;
 }
 
 function renderMetrics() {
@@ -485,38 +552,215 @@ function renderUpcoming(entries) {
     : '<p class="empty">No upcoming deadlines or events.</p>';
 }
 
-function renderCalendar(entries) {
-  const selected = fromKey(selectedDate);
+function weekStart(date) {
+  return addDays(date, -((date.getDay() + 6) % 7));
+}
+
+function calendarDates(selected) {
+  if (calendarMode === "day") return [selected];
+  if (calendarMode === "week") {
+    const monday = weekStart(selected);
+    return Array.from({ length: 7 }, (_, index) => addDays(monday, index));
+  }
   const year = selected.getFullYear();
   const month = selected.getMonth();
-  const firstDay = dateAt(year, month, 1);
-  const dayOffset = (firstDay.getDay() + 6) % 7;
-  const daysInMonth = dateAt(year, month + 1, 0).getDate();
-  const cellCount = Math.ceil((dayOffset + daysInMonth) / 7) * 7;
-  const entriesByDate = new Map();
-  for (const entry of entries) {
-    if (!entriesByDate.has(entry.date)) entriesByDate.set(entry.date, []);
-    entriesByDate.get(entry.date).push(entry);
-  }
+  const first = weekStart(dateAt(year, month, 1));
+  const last = dateAt(year, month + 1, 0);
+  const dates = [];
+  for (let date = first; date <= last || date.getDay() !== 1; date = addDays(date, 1)) dates.push(date);
+  return dates;
+}
 
-  byId("month-title").textContent = dateFormat.month.format(selected);
-  byId("previous-month").disabled = year === 1 && month === 0;
-  byId("next-month").disabled = year === 9999 && month === 11;
-  byId("calendar-grid").innerHTML = Array.from({ length: cellCount }, (_, index) => {
-    const date = addDays(firstDay, index - dayOffset);
+function adjacentPeriod(date, direction) {
+  if (calendarMode === "month") {
+    const first = dateAt(date.getFullYear(), date.getMonth() + direction, 1);
+    if (!inDateRange(first)) return null;
+    const last = dateAt(first.getFullYear(), first.getMonth() + 1, 0);
+    return dateAt(first.getFullYear(), first.getMonth(), Math.min(date.getDate(), last.getDate()));
+  }
+  if (calendarMode === "day") {
+    const next = addDays(date, direction);
+    return inDateRange(next) ? next : null;
+  }
+  if (!inDateRange(addDays(weekStart(date), direction < 0 ? -1 : 7))) return null;
+  const next = addDays(date, direction * 7);
+  if (inDateRange(next)) return next;
+  return direction < 0 ? dateAt(1, 0, 1) : dateAt(9999, 11, 31);
+}
+
+function renderMonth(dates, entriesByDate, month) {
+  byId("calendar-grid").innerHTML = dates.map((date) => {
     if (!inDateRange(date)) return '<span class="calendar-day outside-month" aria-hidden="true"></span>';
     const key = dateKey(date);
     const items = entriesByDate.get(key) ?? [];
     const countLabel = items.length ? `, ${items.length} ${items.length === 1 ? "item" : "items"}` : "";
     return `<button type="button" class="calendar-day ${date.getMonth() !== month ? "outside-month" : ""}"
-      data-date="${key}" aria-label="${dateFormat.full.format(date)}${countLabel}" aria-pressed="${key === selectedDate}"
+      data-date="${key}" data-calendar-key="date:${key}" aria-label="${dateFormat.full.format(date)}${countLabel}"
+      aria-pressed="${key === selectedDate}"
       tabindex="${key === selectedDate ? 0 : -1}" ${key === today ? 'aria-current="date"' : ""}>
       <span class="day-number">${date.getDate()}</span>
-      ${items.slice(0, 2).map((entry) => `<span class="calendar-entry ${entry.kind} ${entry.done ? "completed" : ""}" aria-hidden="true">${entry.kind === "session" ? `${entry.start} ` : ""}${escapeHtml(entry.title)}</span>`).join("")}
+      ${items.slice(0, 2).map((entry) => `<span class="calendar-entry ${entry.kind} ${entry.done ? "completed" : ""}" aria-hidden="true">
+        ${entry.start ? `${escapeHtml(entry.start)} ` : ""}${escapeHtml(entry.title)}</span>`).join("")}
       ${items.length > 2 ? `<span class="more-entries" aria-hidden="true">+${items.length - 2} more</span>` : ""}
     </button>`;
   }).join("");
+}
+
+function calendarItemAttrs(entry, location) {
+  const kind = entry.kind === "focus" ? "task" : entry.kind;
+  const id = entry.kind === "focus" ? entry.taskId : entry.id;
+  const key = escapeHtml(`${location}:${entry.kind}:${entry.id}`);
+  return `data-edit="${kind}" data-id="${escapeHtml(id)}" data-calendar-key="${key}"`;
+}
+
+function timelineSlots(entries) {
+  const slots = [];
+  for (const entry of entries) {
+    if (!entry.start) continue;
+    const start = entry.startMinute ?? minuteFromTime(entry.start);
+    const end = entry.endMinute ?? (entry.end ? minuteFromTime(entry.end) : start);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= MINUTES_PER_DAY) continue;
+    // An event with only a start time gets a marker instead of a duration.
+    const bottom = Math.min(MINUTES_PER_DAY, end > start ? end : start + 15);
+    slots.push({ entry, start, end, bottom });
+  }
+  slots.sort((a, b) => a.start - b.start || b.bottom - a.bottom);
+  let group;
+  for (const slot of slots) {
+    if (!group || slot.start >= group.end) group = { end: 0, laneEnds: [] };
+    const freeLane = group.laneEnds.findIndex((end) => end <= slot.start);
+    slot.lane = freeLane < 0 ? group.laneEnds.length : freeLane;
+    group.laneEnds[slot.lane] = slot.bottom;
+    group.end = Math.max(group.end, slot.bottom);
+    slot.group = group;
+  }
+  return slots;
+}
+
+function timelineBlock(slot, elapsedThrough) {
+  const { entry, start, end, bottom, lane, group } = slot;
+  const width = 100 / group.laneEnds.length;
+  const elapsed = entry.kind === "session" ? Math.max(0, Math.min(end, elapsedThrough) - start) : 0;
+  const label = escapeHtml(`${entry.title}, ${entryMeta(entry)}`);
+  const compact = bottom - start < 13;
+  const text = entry.end ? entry.title : `${entry.start} ${entry.title}`;
+  return `<button type="button" class="timeline-block ${entry.kind} ${compact ? "compact" : ""}"
+    ${calendarItemAttrs(entry, "timeline")}
+    title="${label}" aria-label="${label}"
+    style="--top:${start / MINUTES_PER_DAY * 100}%;--height:${(bottom - start) / MINUTES_PER_DAY * 100}%;--left:${lane * width}%;--width:${width}%;--elapsed:${elapsed / (bottom - start) * 100}%">
+    ${compact ? "" : `<span class="timeline-block-title">${escapeHtml(text)}</span>`}
+    ${bottom - start >= 24 ? `<span class="timeline-block-time">${escapeHtml(eventTime(entry))}</span>` : ""}
+  </button>`;
+}
+
+function renderTimeline(dates, entriesByDate, now) {
+  const scroll = byId("calendar-timeline");
+  const content = byId("timeline-content");
+  const clock = new Date(now);
+  const clockMinutes = minuteOfDay(clock);
+  const days = dates.map((date) => {
+    const key = dateKey(date);
+    const entries = entriesByDate.get(key) ?? [];
+    return {
+      date, key,
+      allDay: entries.filter((entry) => !entry.start),
+      slots: timelineSlots(entries),
+    };
+  });
+  const rangeKey = `${calendarMode}:${days[0].key}`;
+  const rangeChanged = scroll.dataset.range !== rangeKey;
+  const previousTop = scroll.scrollTop;
+  const previousLeft = scroll.scrollLeft;
+  content.style.setProperty("--days", dates.length);
+  content.innerHTML = `
+    <div class="timeline-header">
+      <div class="timeline-row">
+        <span class="timeline-corner" aria-hidden="true"></span>
+        ${days.map(({ date, key }) => inDateRange(date) ? `<button type="button" class="timeline-date"
+          data-date="${key}" data-calendar-key="timeline-date:${key}" aria-label="${dateFormat.full.format(date)}"
+          aria-pressed="${key === selectedDate}" ${key === today ? 'aria-current="date"' : ""}>
+          <span>${dateFormat.weekdayShort.format(date)}</span><span class="day-number">${date.getDate()}</span>
+        </button>` : '<span class="timeline-all-day-cell" aria-hidden="true"></span>').join("")}
+      </div>
+      <div class="timeline-row timeline-all-day">
+        <span class="timeline-corner">All day</span>
+        ${days.map(({ allDay, key }) => `<div class="timeline-all-day-cell">
+          ${allDay.slice(0, 2).map((entry) => {
+            const label = escapeHtml(`${entry.title}, ${entryMeta(entry)}`);
+            return `<button type="button" class="timeline-chip calendar-entry ${entry.kind} ${entry.done ? "completed" : ""}"
+              ${calendarItemAttrs(entry, "timeline")} title="${label}" aria-label="${label}">${escapeHtml(entry.title)}</button>`;
+          }).join("")}
+          ${allDay.length > 2 ? `<button type="button" class="timeline-more more-entries" data-date="${key}">+${allDay.length - 2} more</button>` : ""}
+        </div>`).join("")}
+      </div>
+    </div>
+    <div class="timeline-row timeline-body">
+      <div class="timeline-hours" aria-hidden="true">
+        ${Array.from({ length: 24 }, (_, hour) => `<span>${calendarTime(hour * 60)}</span>`).join("")}
+      </div>
+      ${days.map(({ date, key, slots }) => {
+        const weekend = date.getDay() === 0 || date.getDay() === 6;
+        const elapsedThrough = key === today ? clockMinutes : key < today ? MINUTES_PER_DAY : 0;
+        return `<div class="timeline-day ${weekend ? "weekend" : ""}" role="group" aria-label="${dateFormat.full.format(date)}">
+          ${slots.map((slot) => timelineBlock(slot, elapsedThrough)).join("")}
+          ${key === today ? `<span class="timeline-now" style="--top:${clockMinutes / MINUTES_PER_DAY * 100}%" aria-hidden="true"></span>` : ""}
+        </div>`;
+      }).join("")}
+    </div>`;
+  scroll.scrollTop = previousTop;
+  scroll.scrollLeft = previousLeft;
+  if (rangeChanged) {
+    const earliest = days.reduce((start, { slots }) => Math.min(start, slots[0]?.start ?? Infinity), Infinity);
+    const firstHour = Number.isFinite(earliest) ? Math.max(0, Math.floor(earliest / 60) - 1) : 8;
+    scroll.scrollTop = content.querySelector(".timeline-body").offsetHeight * firstHour / 24;
+  }
+  if (rangeChanged || scroll.dataset.selected !== selectedDate) {
+    const column = content.querySelector('.timeline-date[aria-pressed="true"]');
+    const gutter = content.querySelector(".timeline-corner").offsetWidth;
+    scroll.scrollLeft = Math.max(0, column.offsetLeft - gutter);
+  }
+  scroll.dataset.range = rangeKey;
+  scroll.dataset.selected = selectedDate;
+}
+
+function renderCalendar(now = Date.now()) {
+  const selected = fromKey(selectedDate);
+  const dates = calendarDates(selected);
+  const first = dates.find(inDateRange);
+  const last = dates.findLast(inDateRange);
+  const firstKey = dateKey(first);
+  const lastKey = dateKey(last);
+  const entries = [...datedEntries(), ...calendarFocusEntries(first, last, now)].sort(compareEntries);
+  const entriesByDate = new Map();
+  for (const entry of entries) {
+    if (entry.date < firstKey || entry.date > lastKey) continue;
+    if (!entriesByDate.has(entry.date)) entriesByDate.set(entry.date, []);
+    entriesByDate.get(entry.date).push(entry);
+  }
+
+  const calendar = byId("calendar-view");
+  const focusKey = document.activeElement?.dataset.calendarKey;
+  const isMonth = calendarMode === "month";
+  calendar.dataset.mode = calendarMode;
+  byId("calendar-month").hidden = !isMonth;
+  byId("calendar-timeline").hidden = isMonth;
+  for (const button of byId("calendar-views").querySelectorAll("[data-calendar-view]")) {
+    button.setAttribute("aria-pressed", button.dataset.calendarView === calendarMode);
+  }
+  const title = byId("calendar-period");
+  const period = isMonth ? dateFormat.month.format(selected)
+    : calendarMode === "day" ? dateFormat.full.format(selected)
+    : dateFormat.shortYear.formatRange(first, last);
+  if (title.textContent !== period) title.textContent = period;
+  for (const [id, label, direction] of [["calendar-previous", "Previous", -1], ["calendar-next", "Next", 1]]) {
+    const button = byId(id);
+    button.setAttribute("aria-label", `${label} ${calendarMode}`);
+    button.disabled = !adjacentPeriod(selected, direction);
+  }
+  if (isMonth) renderMonth(dates, entriesByDate, selected.getMonth());
+  else renderTimeline(dates, entriesByDate, now);
   renderAgenda(entriesByDate.get(selectedDate) ?? [], selected);
+  if (focusKey) calendar.querySelector(`[data-calendar-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
 }
 
 function renderAgenda(entries, date) {
@@ -524,17 +768,20 @@ function renderAgenda(entries, date) {
     task: { tone: "violet", icon: "list" },
     event: { tone: "green", icon: "calendar" },
     session: { tone: "blue", icon: "clock" },
+    focus: { tone: "amber", icon: "clock" },
   };
-  byId("agenda-title").textContent = dateFormat.agenda.format(date);
+  const title = byId("agenda-title");
+  const label = dateFormat.agenda.format(date);
+  if (title.textContent !== label) title.textContent = label;
   byId("agenda-subtitle").textContent = `${dateFormat.weekday.format(date)}${selectedDate === today ? " · Today" : ""}`;
   byId("day-agenda").innerHTML = entries.length
     ? `<ul class="agenda-list">${entries.map((entry) => `
-        <li><button type="button" class="agenda-item" data-edit="${entry.kind}" data-id="${escapeHtml(entry.id)}">
+        <li><button type="button" class="agenda-item" ${calendarItemAttrs(entry, "agenda")}>
           <span class="agenda-icon tone-${styles[entry.kind].tone}">${icon(entry.done ? "done" : styles[entry.kind].icon)}</span>
-          <span class="upcoming-details"><span class="item-title">${escapeHtml(entry.title)}</span><span class="item-meta">${entryMeta(entry)}</span></span>
+          <span class="upcoming-details"><span class="item-title">${escapeHtml(entry.title)}</span><span class="item-meta">${escapeHtml(entryMeta(entry))}</span></span>
           <span class="edit-symbol">${icon("edit")}</span>
         </button></li>`).join("")}</ul>`
-    : '<p class="empty">No deadlines or events for this day.</p>';
+    : '<p class="empty">Nothing scheduled for this day.</p>';
 }
 
 function taskOptions(placeholder) {
@@ -695,13 +942,12 @@ function render() {
     return;
   }
 
-  const entries = datedEntries();
   if (view === "calendar") {
-    renderCalendar(entries);
+    renderCalendar();
   } else {
     renderMetrics();
     renderTaskList();
-    renderUpcoming(entries);
+    renderUpcoming(datedEntries().sort(compareEntries));
   }
 }
 
@@ -721,15 +967,16 @@ function showView(focusHeading = false) {
 function selectDate(date, focusDay = false) {
   if (!inDateRange(date)) return;
   selectedDate = dateKey(date);
-  renderCalendar(datedEntries());
-  if (focusDay) byId("calendar-grid").querySelector('[aria-pressed="true"]')?.focus();
+  renderCalendar();
+  if (focusDay) {
+    const grid = byId(calendarMode === "month" ? "calendar-grid" : "calendar-timeline");
+    grid.querySelector('[data-date][aria-pressed="true"]')?.focus();
+  }
 }
 
-function shiftMonth(amount) {
-  const date = fromKey(selectedDate);
-  const first = dateAt(date.getFullYear(), date.getMonth() + amount, 1);
-  const last = dateAt(first.getFullYear(), first.getMonth() + 1, 0);
-  selectDate(dateAt(first.getFullYear(), first.getMonth(), Math.min(date.getDate(), last.getDate())));
+function shiftCalendar(direction) {
+  const date = adjacentPeriod(fromKey(selectedDate), direction);
+  if (date) selectDate(date);
 }
 
 function collectionKey(kind) {
@@ -947,8 +1194,14 @@ byId("upcoming-list").addEventListener("click", (event) => {
   location.hash = "calendar";
 });
 
-byId("previous-month").addEventListener("click", () => shiftMonth(-1));
-byId("next-month").addEventListener("click", () => shiftMonth(1));
+byId("calendar-views").addEventListener("click", (event) => {
+  const mode = event.target.closest("[data-calendar-view]")?.dataset.calendarView;
+  if (!mode || mode === calendarMode) return;
+  calendarMode = mode;
+  renderCalendar();
+});
+byId("calendar-previous").addEventListener("click", () => shiftCalendar(-1));
+byId("calendar-next").addEventListener("click", () => shiftCalendar(1));
 byId("calendar-today").addEventListener("click", () => selectDate(fromKey(today)));
 byId("calendar-grid").addEventListener("click", (event) => {
   const button = event.target.closest("[data-date]");
@@ -959,6 +1212,13 @@ byId("calendar-grid").addEventListener("keydown", (event) => {
   if (!Object.hasOwn(movement, event.key)) return;
   event.preventDefault();
   selectDate(addDays(fromKey(selectedDate), movement[event.key]), true);
+});
+byId("calendar-timeline").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-date]");
+  if (!button) return;
+  const showAgenda = button.classList.contains("timeline-more");
+  selectDate(fromKey(button.dataset.date), !showAgenda);
+  if (showAgenda) byId("agenda-title").focus();
 });
 
 byId("editor-form").addEventListener("input", validateEditor);
@@ -1026,8 +1286,11 @@ byId("editor").addEventListener("close", () => {
   if (editorOpener?.isConnected) {
     editorOpener.focus();
   } else if (editing?.id) {
-    const button = byId(`${view}-view`).querySelector(`[data-edit="${editing.kind}"][data-id="${CSS.escape(editing.id)}"]`);
-    (button ?? byId(views[view].primaryAction)).focus();
+    const key = editorOpener?.dataset.calendarKey;
+    const selector = key ? `[data-calendar-key="${CSS.escape(key)}"]`
+      : `[data-edit="${editing.kind}"][data-id="${CSS.escape(editing.id)}"]`;
+    const button = byId(`${view}-view`).querySelector(selector);
+    (button && !button.closest("[hidden]") ? button : byId(views[view].primaryAction)).focus();
   } else {
     byId(views[view].primaryAction).focus();
   }
@@ -1122,13 +1385,18 @@ window.addEventListener("storage", (event) => {
 });
 
 function refreshClock() {
-  const date = dateKey(new Date());
+  const now = Date.now();
+  const date = dateKey(new Date(now));
   if (today !== date) {
     if (selectedDate === today) selectedDate = date;
     today = date;
     render();
+  } else if (view === "calendar" && !editing) {
+    const timer = pomodoroFor();
+    const recordingFocus = timer.phase === "focus" && timer.taskId && timer.startedAt !== null;
+    if (calendarMode !== "month" || recordingFocus) renderCalendar(now);
   }
-  refreshTaskTime();
+  refreshTaskTime(now);
   tickPomodoro();
 }
 

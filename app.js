@@ -2,6 +2,7 @@
 
 const STORE_KEY = "daymark.planner.v1";
 const MINUTES_PER_DAY = 24 * 60;
+const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const POMODORO_DURATIONS = { focus: 25 * 60_000, short: 5 * 60_000, long: 15 * 60_000 };
 const DEFAULT_POMODORO = {
   phase: "focus",
@@ -14,6 +15,7 @@ const DEFAULT_POMODORO = {
 const views = {
   tasks: { title: "Tasks", primaryAction: "new-task" },
   calendar: { title: "Calendar", primaryAction: "new-event" },
+  habits: { title: "Habits", primaryAction: "new-habit" },
   pomodoro: { title: "Pomodoro", primaryAction: "pomodoro-action" },
 };
 
@@ -21,6 +23,7 @@ const icons = {
   brand: '<rect x="5" y="6.5" width="14" height="13" rx="2.5"/><path d="M8 4v5m8-5v5m-7 5 2 2 4-4"/>',
   list: '<rect x="3.5" y="3.5" width="17" height="17" rx="3.5"/><path d="m7 11.5 2.5 2.5 6-6"/>',
   calendar: '<rect x="3.5" y="5.5" width="17" height="15" rx="3"/><path d="M7.5 3.5v4m9-4v4M3.5 10h17"/>',
+  repeat: '<path d="m17 3 4 4-4 4m4-4H7a3 3 0 0 0-3 3v1m3 10-4-4 4-4m-4 4h14a3 3 0 0 0 3-3v-1"/>',
   workspace: '<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9 4.5v15"/>',
   device: '<rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M8 20h8m-4-3.5V20"/>',
   sparkles: '<path d="M12 2.5 13.9 8l5.6 2-5.6 2-1.9 5.5-2-5.5-5.5-2L10 8zM19 14v6m-3-3h6M5 13v6m-3-3h6"/>',
@@ -36,6 +39,7 @@ const icons = {
 };
 
 const byId = (id) => document.getElementById(id);
+const habitDayInputs = [...byId("habit-repeat").querySelectorAll("input")];
 const makeId = () => crypto.randomUUID?.() || `item-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
@@ -98,7 +102,7 @@ let authMessage = "";
 let plannerGeneration = 0;
 
 function emptyPlanner() {
-  return { version: 1, tasks: [], events: [] };
+  return { version: 1, tasks: [], events: [], habits: [] };
 }
 
 function exampleState() {
@@ -378,6 +382,7 @@ function entryMeta(entry) {
   if (entry.kind === "session") return `Task session · ${eventTime(entry)}`;
   if (entry.kind === "event") return `Event · ${eventTime(entry)}`;
   if (entry.kind === "focus") return `Focus time · ${eventTime(entry)}`;
+  if (entry.kind === "habit") return `Habit · ${eventTime(entry)}${entry.done ? " · Done" : ""}`;
   return entry.done ? "Completed task" : "Task deadline";
 }
 
@@ -398,6 +403,18 @@ function datedEntries() {
     ...state.tasks.filter((task) => task.date).map((task) => ({ ...task, kind: "task" })),
     ...events,
   ];
+}
+
+function habitOccursOn(habit, date, weekday = fromKey(date).getDay()) {
+  return habit.startDate <= date && date <= habit.endDate && habit.weekdays.includes(weekday);
+}
+
+function habitEntries(date, weekday = fromKey(date).getDay()) {
+  return (state.habits ?? [])
+    .filter((habit) => habitOccursOn(habit, date, weekday))
+    .map(({ id, title, start, end, completedDates }) => ({
+      id, title, start, end, date, kind: "habit", done: completedDates?.includes(date) ?? false,
+    }));
 }
 
 function minuteOfDay(date) {
@@ -552,6 +569,58 @@ function renderUpcoming(entries) {
     : '<p class="empty">No upcoming deadlines or events.</p>';
 }
 
+function habitCheckbox(entry, scope) {
+  const label = escapeHtml(`${entry.title} on ${dateFormat.full.format(fromKey(entry.date))}`);
+  const key = escapeHtml(`${scope}:habit-check:${entry.id}:${entry.date}`);
+  return `<label class="habit-toggle">
+    <input type="checkbox" class="task-check" data-habit-check="${escapeHtml(entry.id)}" data-habit-date="${entry.date}"
+      data-focus-key="${key}" aria-label="${label}" ${entry.done ? "checked" : ""}>
+  </label>`;
+}
+
+function habitRow(habit, showSchedule) {
+  const duration = durationLabel((minuteFromTime(habit.end) - minuteFromTime(habit.start)) * 60);
+  const times = escapeHtml(`${eventTime(habit)} · ${duration}`);
+  let schedule = "";
+  if (showSchedule) {
+    const days = habit.weekdays.length === 7 ? "Daily" : habit.weekdays.map((day) => WEEKDAY_NAMES[day]).join(", ");
+    const dates = dateFormat.shortYear.formatRange(fromKey(habit.startDate), fromKey(habit.endDate));
+    schedule = `<span class="item-meta">${days} · ${dates}</span>`;
+  }
+  return `<li class="habit-row ${habit.done ? "is-done" : ""}">
+    ${showSchedule ? `<span class="agenda-icon tone-habit">${icon("repeat")}</span>` : habitCheckbox(habit, "today")}
+    <span class="upcoming-details">
+      <span class="item-title">${escapeHtml(habit.title)}</span>
+      <span class="item-meta">${times}</span>
+      ${schedule}
+    </span>
+    <button type="button" class="icon-button edit-button"
+      ${itemEditorAttrs({ ...habit, kind: "habit" }, showSchedule ? "schedules" : "today")}
+      aria-label="Edit ${escapeHtml(habit.title)}">${icon("edit")}</button>
+  </li>`;
+}
+
+function renderHabits() {
+  const focusKey = document.activeElement?.dataset.focusKey;
+  const scheduled = habitEntries(today).sort(compareEntries);
+  const progress = byId("habit-progress");
+  const summary = scheduled.length ? `${scheduled.filter((entry) => entry.done).length} of ${scheduled.length} done` : "";
+  if (progress.textContent !== summary) progress.textContent = summary;
+  byId("habit-today-list").innerHTML = scheduled.length
+    ? `<ul class="habit-rows">${scheduled.map((habit) => habitRow(habit, false)).join("")}</ul>`
+    : '<p class="empty">No habits scheduled today.</p>';
+
+  const habits = [...(state.habits ?? [])].sort((a, b) =>
+    Number(a.endDate < today) - Number(b.endDate < today) ||
+    a.startDate.localeCompare(b.startDate) ||
+    a.title.localeCompare(b.title)
+  );
+  byId("habit-schedule-list").innerHTML = habits.length
+    ? `<ul class="habit-rows">${habits.map((habit) => habitRow(habit, true)).join("")}</ul>`
+    : '<p class="empty">No habits yet.</p>';
+  restoreItemFocus(byId("habits-view"), focusKey);
+}
+
 function weekStart(date) {
   return addDays(date, -((date.getDay() + 6) % 7));
 }
@@ -595,7 +664,7 @@ function renderMonth(dates, entriesByDate, month) {
     const items = entriesByDate.get(key) ?? [];
     const countLabel = items.length ? `, ${items.length} ${items.length === 1 ? "item" : "items"}` : "";
     return `<button type="button" class="calendar-day ${date.getMonth() !== month ? "outside-month" : ""}"
-      data-date="${key}" data-calendar-key="date:${key}" aria-label="${dateFormat.full.format(date)}${countLabel}"
+      data-date="${key}" data-focus-key="date:${key}" aria-label="${dateFormat.full.format(date)}${countLabel}"
       aria-pressed="${key === selectedDate}"
       tabindex="${key === selectedDate ? 0 : -1}" ${key === today ? 'aria-current="date"' : ""}>
       <span class="day-number">${date.getDate()}</span>
@@ -606,11 +675,16 @@ function renderMonth(dates, entriesByDate, month) {
   }).join("");
 }
 
-function calendarItemAttrs(entry, location) {
+function itemEditorAttrs(entry, scope) {
   const kind = entry.kind === "focus" ? "task" : entry.kind;
   const id = entry.kind === "focus" ? entry.taskId : entry.id;
-  const key = escapeHtml(`${location}:${entry.kind}:${entry.id}`);
-  return `data-edit="${kind}" data-id="${escapeHtml(id)}" data-calendar-key="${key}"`;
+  const occurrence = entry.kind === "habit" && entry.date ? `:${entry.date}` : "";
+  const key = escapeHtml(`${scope}:${entry.kind}:${entry.id}${occurrence}`);
+  return `data-edit="${kind}" data-id="${escapeHtml(id)}" data-focus-key="${key}"`;
+}
+
+function restoreItemFocus(container, key) {
+  if (key) container.querySelector(`[data-focus-key="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
 }
 
 function timelineSlots(entries) {
@@ -644,8 +718,8 @@ function timelineBlock(slot, elapsedThrough) {
   const label = escapeHtml(`${entry.title}, ${entryMeta(entry)}`);
   const compact = bottom - start < 13;
   const text = entry.end ? entry.title : `${entry.start} ${entry.title}`;
-  return `<button type="button" class="timeline-block ${entry.kind} ${compact ? "compact" : ""}"
-    ${calendarItemAttrs(entry, "timeline")}
+  return `<button type="button" class="timeline-block ${entry.kind} ${compact ? "compact" : ""} ${entry.done ? "completed" : ""}"
+    ${itemEditorAttrs(entry, "timeline")}
     title="${label}" aria-label="${label}"
     style="--top:${start / MINUTES_PER_DAY * 100}%;--height:${(bottom - start) / MINUTES_PER_DAY * 100}%;--left:${lane * width}%;--width:${width}%;--elapsed:${elapsed / (bottom - start) * 100}%">
     ${compact ? "" : `<span class="timeline-block-title">${escapeHtml(text)}</span>`}
@@ -677,7 +751,7 @@ function renderTimeline(dates, entriesByDate, now) {
       <div class="timeline-row">
         <span class="timeline-corner" aria-hidden="true"></span>
         ${days.map(({ date, key }) => inDateRange(date) ? `<button type="button" class="timeline-date"
-          data-date="${key}" data-calendar-key="timeline-date:${key}" aria-label="${dateFormat.full.format(date)}"
+          data-date="${key}" data-focus-key="timeline-date:${key}" aria-label="${dateFormat.full.format(date)}"
           aria-pressed="${key === selectedDate}" ${key === today ? 'aria-current="date"' : ""}>
           <span>${dateFormat.weekdayShort.format(date)}</span><span class="day-number">${date.getDate()}</span>
         </button>` : '<span class="timeline-all-day-cell" aria-hidden="true"></span>').join("")}
@@ -688,7 +762,7 @@ function renderTimeline(dates, entriesByDate, now) {
           ${allDay.slice(0, 2).map((entry) => {
             const label = escapeHtml(`${entry.title}, ${entryMeta(entry)}`);
             return `<button type="button" class="timeline-chip calendar-entry ${entry.kind} ${entry.done ? "completed" : ""}"
-              ${calendarItemAttrs(entry, "timeline")} title="${label}" aria-label="${label}">${escapeHtml(entry.title)}</button>`;
+              ${itemEditorAttrs(entry, "timeline")} title="${label}" aria-label="${label}">${escapeHtml(entry.title)}</button>`;
           }).join("")}
           ${allDay.length > 2 ? `<button type="button" class="timeline-more more-entries" data-date="${key}">+${allDay.length - 2} more</button>` : ""}
         </div>`).join("")}
@@ -726,11 +800,16 @@ function renderTimeline(dates, entriesByDate, now) {
 function renderCalendar(now = Date.now()) {
   const selected = fromKey(selectedDate);
   const dates = calendarDates(selected);
-  const first = dates.find(inDateRange);
-  const last = dates.findLast(inDateRange);
+  const validDates = dates.filter(inDateRange);
+  const first = validDates[0];
+  const last = validDates.at(-1);
   const firstKey = dateKey(first);
   const lastKey = dateKey(last);
-  const entries = [...datedEntries(), ...calendarFocusEntries(first, last, now)].sort(compareEntries);
+  const entries = [
+    ...datedEntries(),
+    ...calendarFocusEntries(first, last, now),
+    ...validDates.flatMap((date) => habitEntries(dateKey(date), date.getDay())),
+  ].sort(compareEntries);
   const entriesByDate = new Map();
   for (const entry of entries) {
     if (entry.date < firstKey || entry.date > lastKey) continue;
@@ -739,7 +818,7 @@ function renderCalendar(now = Date.now()) {
   }
 
   const calendar = byId("calendar-view");
-  const focusKey = document.activeElement?.dataset.calendarKey;
+  const focusKey = document.activeElement?.dataset.focusKey;
   const isMonth = calendarMode === "month";
   calendar.dataset.mode = calendarMode;
   byId("calendar-month").hidden = !isMonth;
@@ -760,7 +839,7 @@ function renderCalendar(now = Date.now()) {
   if (isMonth) renderMonth(dates, entriesByDate, selected.getMonth());
   else renderTimeline(dates, entriesByDate, now);
   renderAgenda(entriesByDate.get(selectedDate) ?? [], selected);
-  if (focusKey) calendar.querySelector(`[data-calendar-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+  restoreItemFocus(calendar, focusKey);
 }
 
 function renderAgenda(entries, date) {
@@ -775,12 +854,17 @@ function renderAgenda(entries, date) {
   if (title.textContent !== label) title.textContent = label;
   byId("agenda-subtitle").textContent = `${dateFormat.weekday.format(date)}${selectedDate === today ? " · Today" : ""}`;
   byId("day-agenda").innerHTML = entries.length
-    ? `<ul class="agenda-list">${entries.map((entry) => `
-        <li><button type="button" class="agenda-item" ${calendarItemAttrs(entry, "agenda")}>
-          <span class="agenda-icon tone-${styles[entry.kind].tone}">${icon(entry.done ? "done" : styles[entry.kind].icon)}</span>
-          <span class="upcoming-details"><span class="item-title">${escapeHtml(entry.title)}</span><span class="item-meta">${escapeHtml(entryMeta(entry))}</span></span>
-          <span class="edit-symbol">${icon("edit")}</span>
-        </button></li>`).join("")}</ul>`
+    ? `<ul class="agenda-list">${entries.map((entry) => {
+        const habit = entry.kind === "habit";
+        const style = styles[entry.kind];
+        return `<li${habit ? ' class="agenda-habit"' : ""}>
+          ${habit ? habitCheckbox(entry, "agenda") : ""}
+          <button type="button" class="agenda-item" ${itemEditorAttrs(entry, "agenda")}>
+            ${habit ? "" : `<span class="agenda-icon tone-${style.tone}">${icon(entry.done ? "done" : style.icon)}</span>`}
+            <span class="upcoming-details"><span class="item-title">${escapeHtml(entry.title)}</span><span class="item-meta">${escapeHtml(entryMeta(entry))}</span></span>
+            <span class="edit-symbol">${icon("edit")}</span>
+          </button></li>`;
+      }).join("")}</ul>`
     : '<p class="empty">Nothing scheduled for this day.</p>';
 }
 
@@ -944,6 +1028,8 @@ function render() {
 
   if (view === "calendar") {
     renderCalendar();
+  } else if (view === "habits") {
+    renderHabits();
   } else {
     renderMetrics();
     renderTaskList();
@@ -980,19 +1066,21 @@ function shiftCalendar(direction) {
 }
 
 function collectionKey(kind) {
+  if (kind === "habit") return "habits";
   return kind === "task" ? "tasks" : "events";
 }
 
-const itemLabels = { task: "Task", event: "Event", session: "Session" };
+const itemLabels = { task: "Task", event: "Event", session: "Session", habit: "Habit" };
 
 function openEditor(kind, id, opener) {
   if (cloudAccount && cloudAccount.revision < 0) {
     showSaveError(cloudAccount.failed ? "Sync is unavailable." : "Wait for your account planner to load.");
     return;
   }
-  const item = id ? state[collectionKey(kind)].find((record) => record.id === id) : null;
+  const item = id ? (state[collectionKey(kind)] ?? []).find((record) => record.id === id) : null;
   if (id && !item) return;
   const isSession = kind === "session";
+  const isHabit = kind === "habit";
   if (isSession && !state.tasks.length) {
     showToast("Create a task before scheduling a session.");
     return;
@@ -1010,7 +1098,7 @@ function openEditor(kind, id, opener) {
   byId("title-field").hidden = isSession;
   title.disabled = isSession;
   title.value = item?.title ?? "";
-  title.placeholder = timed ? "e.g. Team meeting" : "e.g. Review project notes";
+  title.placeholder = isHabit ? "e.g. Morning walk" : timed ? "e.g. Team meeting" : "e.g. Review project notes";
   byId("linked-task-field").hidden = !isSession;
   taskSelect.disabled = !isSession;
   taskSelect.required = isSession;
@@ -1018,15 +1106,26 @@ function openEditor(kind, id, opener) {
     taskSelect.innerHTML = taskOptions("Select a task");
     taskSelect.value = item?.taskId ?? (state.tasks.length === 1 ? state.tasks[0].id : "");
   }
-  byId("date-label").textContent = timed ? "Date" : "Deadline (optional)";
+  byId("date-label").textContent = isHabit ? "Start date" : timed ? "Date" : "Deadline (optional)";
   byId("item-date").required = timed;
-  byId("item-date").value = item?.date ?? (timed ? selectedDate : "");
+  byId("item-date").value = isHabit ? item?.startDate ?? today : item?.date ?? (timed ? selectedDate : "");
+  byId("editor-dates").classList.toggle("date-range", isHabit);
+  byId("habit-end-field").hidden = !isHabit;
+  const endDate = byId("habit-end-date");
+  endDate.disabled = !isHabit;
+  endDate.required = isHabit;
+  endDate.value = item?.endDate ?? "";
+  const repeat = byId("habit-repeat");
+  repeat.hidden = repeat.disabled = !isHabit;
+  if (isHabit && item) {
+    for (const input of habitDayInputs) input.checked = item.weekdays.includes(Number(input.value));
+  }
   byId("event-times").hidden = !timed;
   byId("time-hint").hidden = kind !== "event";
   byId("start-time").value = item?.start ?? "";
-  byId("start-time").required = isSession;
+  byId("start-time").required = isSession || isHabit;
   byId("end-time").value = item?.end ?? "";
-  byId("end-time").required = isSession;
+  byId("end-time").required = isSession || isHabit;
   const timeDetail = byId("task-time-detail");
   timeDetail.hidden = kind !== "task" || !item;
   if (!timeDetail.hidden) {
@@ -1036,10 +1135,35 @@ function openEditor(kind, id, opener) {
     delete timeDetail.dataset.timeTask;
   }
   byId("delete-item").hidden = !item;
+  byId("delete-label").textContent = isHabit ? "Delete habit" : "Delete";
   byId("save-item").textContent = item ? "Save changes" : isSession ? "Schedule session" : `Add ${kind}`;
   validateEditor();
   byId("editor").showModal();
   (isSession ? taskSelect : title).focus();
+}
+
+function selectedHabitDays() {
+  return habitDayInputs.filter((input) => input.checked).map((input) => Number(input.value));
+}
+
+function validateHabitSchedule(startDate) {
+  const end = byId("habit-end-date");
+  const reversed = startDate && end.value && end.value < startDate;
+  end.min = startDate || "0001-01-01";
+  end.setCustomValidity(reversed ? "Choose an end date on or after the start date." : "");
+
+  const weekdays = selectedHabitDays();
+  let message = weekdays.length ? "" : "Choose at least one repeat day.";
+  if (weekdays.length && startDate && end.value && !reversed) {
+    const first = fromKey(startDate);
+    const last = fromKey(end.value);
+    const occurs = weekdays.some((day) => addDays(first, (day - first.getDay() + 7) % 7) <= last);
+    if (!occurs) message = "Choose a repeat day within these dates.";
+  }
+  habitDayInputs[0].setCustomValidity(message);
+  const error = byId("habit-repeat-error");
+  if (error.textContent !== message) error.textContent = message;
+  error.hidden = !message;
 }
 
 function validateEditor() {
@@ -1058,13 +1182,14 @@ function validateEditor() {
   start.setCustomValidity(invalidStart ? "That time does not exist on this date." : "");
   end.setCustomValidity(invalidEnd ? "Choose an end time after the start time." : "");
   if (unavailableEnd) end.setCustomValidity("That time does not exist on this date.");
+  if (kind === "habit") validateHabitSchedule(date);
 }
 
 async function restoreItems(removed) {
   const result = await updateState((latest, now, details) => {
     const restored = { ...latest };
     let count = 0;
-    for (const key of ["tasks", "events", "focusSessions"]) {
+    for (const key of ["tasks", "events", "habits", "focusSessions"]) {
       if (!removed[key]?.length) continue;
       restored[key] = [...(latest[key] ?? [])];
       for (const { item, index } of removed[key]) {
@@ -1117,6 +1242,7 @@ byId("sync-account")?.addEventListener("click", async () => {
 });
 
 byId("new-task").addEventListener("click", (event) => openEditor("task", null, event.currentTarget));
+byId("new-habit").addEventListener("click", (event) => openEditor("habit", null, event.currentTarget));
 byId("new-event").addEventListener("click", (event) => openEditor("event", null, event.currentTarget));
 byId("schedule-task").addEventListener("click", (event) => openEditor("session", null, event.currentTarget));
 byId("agenda-add").addEventListener("click", (event) => openEditor("event", null, event.currentTarget));
@@ -1187,6 +1313,24 @@ byId("task-list").addEventListener("change", async (event) => {
   }
 });
 
+document.addEventListener("change", (event) => {
+  const { habitCheck: id, habitDate: date } = event.target.dataset;
+  if (!id) return;
+  const done = event.target.checked;
+  return updateState((latest) => {
+    const habits = latest.habits ?? [];
+    const habit = habits.find((record) => record.id === id);
+    if (!habit || !habitOccursOn(habit, date)) return latest;
+    const completed = habit.completedDates ?? [];
+    if (completed.includes(date) === done) return latest;
+    const completedDates = done ? [...completed, date] : completed.filter((day) => day !== date);
+    return {
+      ...latest,
+      habits: habits.map((record) => record.id === id ? { ...habit, completedDates } : record),
+    };
+  });
+});
+
 byId("upcoming-list").addEventListener("click", (event) => {
   const date = event.target.closest("[data-jump]")?.dataset.jump;
   if (!date) return;
@@ -1231,9 +1375,14 @@ byId("editor-form").addEventListener("submit", async (event) => {
   const activeEditor = editing;
   const { kind, id } = activeEditor;
   const key = collectionKey(kind);
+  const date = byId("item-date").value;
   const item = {
     id: activeEditor.draftId,
-    date: byId("item-date").value,
+    ...(kind === "habit" ? {
+      startDate: date,
+      endDate: byId("habit-end-date").value,
+      weekdays: selectedHabitDays(),
+    } : { date }),
     ...(kind === "session" ? { taskId: byId("linked-task").value } : { title: byId("item-title").value.trim() }),
     ...(kind !== "task" && { start: byId("start-time").value, end: byId("end-time").value }),
   };
@@ -1241,18 +1390,21 @@ byId("editor-form").addEventListener("submit", async (event) => {
   byId("delete-item").disabled = true;
   clearEditorError();
   const result = await updateState((latest, now, details) => {
-    const existing = latest[key].find((record) => record.id === item.id);
+    const records = latest[key] ?? [];
+    const existing = records.find((record) => record.id === item.id);
     if (id && !existing) return latest;
     const task = item.taskId ? latest.tasks.find((record) => record.id === item.taskId) : null;
     if (kind === "session" && !task) {
       details.missingTask = true;
       return latest;
     }
-    const updated = kind === "task" ? { ...item, done: existing?.done ?? false } : item;
+    let updated = item;
+    if (kind === "task") updated = { ...item, done: existing?.done ?? false };
+    if (kind === "habit") updated = { ...item, completedDates: existing?.completedDates ?? [] };
     details.saved = true;
     const next = {
       ...latest,
-      [key]: existing ? latest[key].map((record) => record.id === item.id ? updated : record) : [...latest[key], updated],
+      [key]: existing ? records.map((record) => record.id === item.id ? updated : record) : [...records, updated],
     };
     if (task?.sample) {
       next.tasks = latest.tasks.map((record) => record.id === task.id ? { ...record, sample: false } : record);
@@ -1268,7 +1420,7 @@ byId("editor-form").addEventListener("submit", async (event) => {
     byId("linked-task").reportValidity();
     return;
   }
-  if (result.saved && kind !== "task" && view === "calendar") selectDate(fromKey(item.date));
+  if (result.saved && item.date && kind !== "task" && view === "calendar") selectDate(fromKey(item.date));
   if (result.saved && !id && kind === "task" && taskFilter === "completed") {
     taskFilter = "all";
     render();
@@ -1283,11 +1435,12 @@ for (const id of ["close-editor", "cancel-editor"]) {
   byId(id).addEventListener("click", () => byId("editor").close());
 }
 byId("editor").addEventListener("close", () => {
+  if (!editing || byId("editor").open) return;
   if (editorOpener?.isConnected) {
     editorOpener.focus();
   } else if (editing?.id) {
-    const key = editorOpener?.dataset.calendarKey;
-    const selector = key ? `[data-calendar-key="${CSS.escape(key)}"]`
+    const key = editorOpener?.dataset.focusKey;
+    const selector = key ? `[data-focus-key="${CSS.escape(key)}"]`
       : `[data-edit="${editing.kind}"][data-id="${CSS.escape(editing.id)}"]`;
     const button = byId(`${view}-view`).querySelector(selector);
     (button && !button.closest("[hidden]") ? button : byId(views[view].primaryAction)).focus();
@@ -1308,23 +1461,24 @@ byId("delete-item").addEventListener("click", async () => {
   byId("save-item").disabled = true;
   clearEditorError();
   const result = await updateState((latest, now, details) => {
-    const index = latest[key].findIndex((item) => item.id === id);
+    const records = latest[key] ?? [];
+    const index = records.findIndex((item) => item.id === id);
     if (index < 0) return latest;
-    const removed = { [key]: [{ item: latest[key][index], index }] };
+    const removed = { [key]: [{ item: records[index], index }] };
     details.removed = removed;
-    const next = { ...latest, [key]: latest[key].filter((item) => item.id !== id) };
+    const next = { ...latest, [key]: records.filter((item) => item.id !== id) };
     if (kind === "task") {
       removed.events = latest.events.flatMap((event, index) => event.taskId === id ? [{ item: event, index }] : []);
       next.events = latest.events.filter((event) => event.taskId !== id);
-      const records = latest.focusSessions ?? [];
-      removed.focusSessions = records.flatMap((item, index) => item.taskId === id ? [{ item, index }] : []);
-      if (removed.focusSessions.length) next.focusSessions = records.filter((record) => record.taskId !== id);
+      const focusRecords = latest.focusSessions ?? [];
+      removed.focusSessions = focusRecords.flatMap((item, index) => item.taskId === id ? [{ item, index }] : []);
+      if (removed.focusSessions.length) next.focusSessions = focusRecords.filter((record) => record.taskId !== id);
 
       const timer = pomodoroFor(latest);
       if (timer.taskId === id) {
         const paused = pausePomodoro(timer, now);
         if (paused.intervals.length) {
-          removed.focusSessions.push({ item: focusRecord(paused), index: records.length });
+          removed.focusSessions.push({ item: focusRecord(paused), index: focusRecords.length });
         }
         next.pomodoro = { ...paused, taskId: "", intervals: [], startedAt: timer.startedAt === null ? null : now };
       }

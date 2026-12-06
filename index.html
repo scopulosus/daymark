@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f7f7fb">
-  <meta name="description" content="Daymark is a personal planner for to-dos, deadlines, and calendar events.">
+  <meta name="description" content="Daymark is a personal planner for tasks, habits, and calendar events.">
   <title>Daymark · Tasks</title>
-  <link rel="stylesheet" href="styles.css?v=3">
+  <link rel="stylesheet" href="styles.css?v=4">
   <script src="firebase-config.js?v=2" defer></script>
-  <script src="app.js?v=3" defer></script>
+  <script src="app.js?v=4" defer></script>
 </head>
 <body>
   <div class="shell">
@@ -21,6 +21,7 @@
           <span data-icon="list"></span><span>Tasks</span><span class="nav-count" id="task-count" hidden></span>
         </a>
         <a class="nav-link" id="calendar-link" href="#calendar"><span data-icon="calendar"></span><span>Calendar</span></a>
+        <a class="nav-link" id="habits-link" href="#habits"><span data-icon="repeat"></span><span>Habits</span></a>
         <a class="nav-link" id="pomodoro-link" href="#pomodoro">
           <span data-icon="clock"></span><span>Pomodoro</span><span class="nav-count" id="pomodoro-nav-time" aria-hidden="true" hidden></span>
         </a>
@@ -112,6 +113,7 @@
                 <span><i class="legend-dot task-dot"></i>Task deadline</span>
                 <span><i class="legend-dot session-dot"></i>Task session</span>
                 <span><i class="legend-dot event-dot"></i>Event</span>
+                <span><i class="legend-dot habit-dot"></i>Habit</span>
                 <span><i class="legend-dot focus-dot"></i>Focus time</span>
               </div>
             </section>
@@ -121,6 +123,26 @@
                 <button type="button" class="icon-button agenda-add" id="agenda-add" aria-label="Add event for the selected day"><span data-icon="plus"></span></button>
               </div>
               <div id="day-agenda"></div>
+            </section>
+          </div>
+        </section>
+
+        <section id="habits-view" aria-labelledby="habits-title" hidden>
+          <div class="page-heading">
+            <h1 id="habits-title" tabindex="-1">Habits</h1>
+            <button type="button" class="button primary" id="new-habit"><span data-icon="plus"></span>New habit</button>
+          </div>
+          <div class="habit-layout">
+            <section class="panel" aria-labelledby="habit-today-title">
+              <div class="panel-header">
+                <h2 id="habit-today-title">Today</h2>
+                <span class="item-meta" id="habit-progress" role="status"></span>
+              </div>
+              <div id="habit-today-list"></div>
+            </section>
+            <section class="panel" aria-labelledby="habit-schedules-title">
+              <div class="panel-header"><h2 id="habit-schedules-title">Schedules</h2></div>
+              <div id="habit-schedule-list"></div>
             </section>
           </div>
         </section>
@@ -169,17 +191,33 @@
       <div class="editor-fields">
         <label class="field" id="title-field" for="item-title">Title<input id="item-title" name="title" type="text" maxlength="160" required></label>
         <label class="field" id="linked-task-field" for="linked-task" hidden>Task<select id="linked-task" name="taskId"></select></label>
-        <label class="field" for="item-date"><span id="date-label"></span><input id="item-date" name="date" type="date" min="0001-01-01" max="9999-12-31"></label>
+        <div id="editor-dates">
+          <label class="field" for="item-date"><span id="date-label"></span><input id="item-date" name="date" type="date" min="0001-01-01" max="9999-12-31"></label>
+          <label class="field" id="habit-end-field" for="habit-end-date" hidden>End date<input id="habit-end-date" name="endDate" type="date" min="0001-01-01" max="9999-12-31" disabled></label>
+        </div>
         <div class="time-fields" id="event-times" hidden>
           <label class="field" for="start-time">Starts<input id="start-time" name="start" type="time"></label>
           <label class="field" for="end-time">Ends<input id="end-time" name="end" type="time"></label>
         </div>
+        <fieldset class="habit-repeat" id="habit-repeat" aria-describedby="habit-repeat-error" hidden disabled>
+          <legend>Repeat on</legend>
+          <div class="habit-days">
+            <label><input type="checkbox" value="1" aria-label="Monday" checked><span>Mon</span></label>
+            <label><input type="checkbox" value="2" aria-label="Tuesday" checked><span>Tue</span></label>
+            <label><input type="checkbox" value="3" aria-label="Wednesday" checked><span>Wed</span></label>
+            <label><input type="checkbox" value="4" aria-label="Thursday" checked><span>Thu</span></label>
+            <label><input type="checkbox" value="5" aria-label="Friday" checked><span>Fri</span></label>
+            <label><input type="checkbox" value="6" aria-label="Saturday" checked><span>Sat</span></label>
+            <label><input type="checkbox" value="0" aria-label="Sunday" checked><span>Sun</span></label>
+          </div>
+          <p class="editor-error" id="habit-repeat-error" role="alert" hidden></p>
+        </fieldset>
         <p class="field-hint" id="time-hint" hidden>Leave the times blank for an all-day event.</p>
         <dl class="task-time task-time-detail" id="task-time-detail" aria-label="Task time" hidden></dl>
         <p class="editor-error" id="editor-error" role="alert" hidden></p>
       </div>
       <div class="editor-footer">
-        <button type="button" class="button danger" id="delete-item" hidden><span data-icon="trash"></span>Delete</button>
+        <button type="button" class="button danger" id="delete-item" hidden><span data-icon="trash"></span><span id="delete-label">Delete</span></button>
         <button type="button" class="button secondary" id="cancel-editor">Cancel</button>
         <button type="submit" class="button primary" id="save-item">Save</button>
       </div>

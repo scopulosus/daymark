@@ -69,6 +69,12 @@ h1, h2, h3, p { margin: 0; }
 .workspace-label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .875rem; font-weight: 600; }
 .workspace-label svg { width: 16px; height: 16px; color: #807495; }
 .topbar time { color: var(--muted); font-size: .875rem; font-weight: 600; }
+.topbar-actions, .sync-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.topbar-actions { justify-content: flex-end; margin-left: auto; min-width: 0; padding-block: 5px; }
+.sync-controls { justify-content: flex-end; }
+.sync-status { color: var(--muted); font-size: .85rem; }
+.sync-status:empty { display: none; }
+.sync-controls .button { min-height: 34px; }
 .page { max-width: 1510px; margin-inline: auto; padding: 35px clamp(22px, 4vw, 56px) 44px; }
 .page-heading { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 25px; }
 .page-actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -305,6 +311,7 @@ button:disabled { opacity: .5; cursor: default; }
 .task-time-detail { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .task-time-detail div { display: grid; gap: 4px; padding: 9px; border-radius: 8px; background: #f3f1f8; }
 .task-time-detail dd { font-size: 1rem; }
+.editor-error { color: var(--danger); font-size: .875rem; line-height: 1.4; }
 .time-fields { display: grid; gap: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .field-hint { color: var(--subtle); font-size: .85rem; }
 .editor-footer { justify-content: flex-end; border-top: 1px solid var(--border); }

@@ -7,6 +7,7 @@
   <meta name="description" content="Daymark is a personal planner for to-dos, deadlines, and calendar events.">
   <title>Daymark · Tasks</title>
   <link rel="stylesheet" href="styles.css">
+  <script src="firebase-config.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -33,7 +34,13 @@
     <div class="workspace">
       <header class="topbar">
         <span class="workspace-label"><span data-icon="workspace"></span>Personal workspace</span>
-        <time id="today-label"></time>
+        <div class="topbar-actions">
+          <time id="today-label"></time>
+          <div class="sync-controls" id="sync-controls" hidden>
+            <span class="sync-status" id="sync-status" role="status"></span>
+            <button type="button" class="button secondary" id="sync-account" disabled>Sign in with Google</button>
+          </div>
+        </div>
       </header>
       <main class="page">
         <section id="tasks-view" aria-labelledby="tasks-title">
@@ -156,6 +163,7 @@
         </div>
         <p class="field-hint" id="time-hint" hidden>Leave the times blank for an all-day event.</p>
         <dl class="task-time task-time-detail" id="task-time-detail" aria-label="Task time" hidden></dl>
+        <p class="editor-error" id="editor-error" role="alert" hidden></p>
       </div>
       <div class="editor-footer">
         <button type="button" class="button danger" id="delete-item" hidden><span data-icon="trash"></span>Delete</button>

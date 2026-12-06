@@ -87,6 +87,16 @@ let storageAvailable = true;
 let editing = null;
 let editorOpener = null;
 let undoAction = null;
+let cloud = null;
+let cloudAccount = null;
+let authReady = false;
+let authBusy = false;
+let authMessage = "";
+let plannerGeneration = 0;
+
+function emptyPlanner() {
+  return { version: 1, tasks: [], events: [] };
+}
 
 function exampleState() {
   const inDays = (days) => dateKey(addDays(fromKey(today), days));
@@ -108,7 +118,7 @@ function exampleState() {
   };
 }
 
-function readState() {
+function readGuestState() {
   try {
     const stored = JSON.parse(localStorage.getItem(STORE_KEY));
     if (stored?.version === 1 && Array.isArray(stored.tasks) && Array.isArray(stored.events)) {
@@ -120,7 +130,7 @@ function readState() {
   return null;
 }
 
-function saveState(value) {
+function saveGuestState(value) {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(value));
     storageAvailable = true;
@@ -129,29 +139,93 @@ function saveState(value) {
   }
 }
 
-const storedState = readState();
-let state = storedState ?? exampleState();
-if (!storedState) saveState(state);
+const storedState = readGuestState();
+let guestState = storedState ?? exampleState();
+let state = guestState;
+if (!storedState) saveGuestState(guestState);
 
-async function updateState(change) {
+function applyChange(current, change) {
+  const now = Date.now();
+  const details = {};
+  const planner = change(completePomodoro(current, now), now, details);
+  return { planner, details };
+}
+
+function acceptCloudPlanner(account, snapshot) {
+  if (snapshot.revision <= account.revision) return;
+  account.revision = snapshot.revision;
+  state = snapshot.planner;
+  render();
+  refreshTaskTime();
+  if (editing) validateEditor();
+}
+
+function showSaveError(message) {
+  if (byId("editor").open) {
+    const error = byId("editor-error");
+    error.textContent = message;
+    error.hidden = false;
+  } else if (undoAction) {
+    byId("toast-message").textContent = message;
+  } else {
+    showToast(message);
+  }
+}
+
+async function updateCloudState(account, change, quiet) {
+  if (!account.online || account.revision < 0 || navigator.onLine === false) {
+    if (!quiet) {
+      render();
+      showSaveError(account.revision < 0 && !account.failed
+        ? "Wait for your account planner to load."
+        : "Reconnect to sync before saving.");
+    }
+    return null;
+  }
+
+  account.pending++;
+  renderSyncStatus();
+  try {
+    const result = await cloud.update(account.uid, (current) => applyChange(current, change));
+    if (cloudAccount !== account) return null;
+    const displayedRevision = account.revision;
+    acceptCloudPlanner(account, result);
+    if (account.revision === displayedRevision) render();
+    return result.details;
+  } catch (error) {
+    if (cloudAccount === account && !quiet) {
+      render();
+      showSaveError(error?.code === "planner-too-large" ? error.message : "Couldn’t save to your account. Try again.");
+    }
+    return null;
+  } finally {
+    account.pending--;
+    renderSyncStatus();
+  }
+}
+
+async function updateState(change, { quiet = false } = {}) {
+  if (cloudAccount) return updateCloudState(cloudAccount, change, quiet);
+  const generation = plannerGeneration;
   let applied = false;
   const apply = () => {
     applied = true;
-    const latest = storageAvailable ? (readState() ?? state) : state;
-    const now = Date.now();
-    state = change(completePomodoro(latest, now), now);
-    saveState(state);
+    if (generation !== plannerGeneration) return null;
+    const latest = storageAvailable ? (readGuestState() ?? guestState) : guestState;
+    const result = applyChange(latest, change);
+    state = guestState = result.planner;
+    saveGuestState(guestState);
     render();
+    return result.details;
   };
   if (navigator.locks) {
     try {
-      await navigator.locks.request(STORE_KEY, apply);
-      return;
+      return await navigator.locks.request(STORE_KEY, apply);
     } catch (error) {
       if (applied) throw error;
     }
   }
-  apply();
+  return apply();
 }
 
 function pomodoroFor(planner = state) {
@@ -517,14 +591,94 @@ function renderPomodoro(timer) {
   if (status.textContent !== label) status.textContent = label;
 }
 
+function renderSyncStatus() {
+  const status = byId("sync-status");
+  const button = byId("sync-account");
+  let label = authMessage;
+  if (!label && window.DAYMARK_FIREBASE_CONFIG) {
+    if (!authReady) label = "Connecting to sync…";
+    else if (authBusy) label = cloudAccount ? "Signing out…" : "Signing in…";
+    else if (cloudAccount?.failed) label = "Sync unavailable";
+    else if (cloudAccount && navigator.onLine === false) label = "Offline";
+    else if (cloudAccount?.revision === -1) label = "Loading planner…";
+    else if (cloudAccount && !cloudAccount.online) label = "Reconnecting…";
+    else if (cloudAccount?.pending) label = "Saving…";
+    else if (cloudAccount) label = "Synced";
+  }
+  if (status.textContent !== label) status.textContent = label;
+  status.title = cloudAccount?.email ?? "";
+  button.textContent = cloudAccount ? "Sign out" : "Sign in with Google";
+  button.disabled = !authReady || authBusy;
+}
+
+function switchCloudAccount(user) {
+  authReady = true;
+  authMessage = "";
+  if ((cloudAccount?.uid ?? null) === (user?.uid ?? null)) {
+    renderSyncStatus();
+    return;
+  }
+  cloudAccount?.stop?.();
+  plannerGeneration++;
+  if (byId("editor").open) byId("editor").close();
+  dismissToast();
+  taskFilter = "all";
+
+  if (!user) {
+    cloudAccount = null;
+    guestState = readGuestState() ?? guestState;
+    state = guestState;
+    render();
+    return;
+  }
+
+  const account = { uid: user.uid, email: user.email, revision: -1, online: false, failed: false, pending: 0 };
+  cloudAccount = account;
+  state = emptyPlanner();
+  render();
+  account.stop = cloud.watch(account.uid, (snapshot, online) => {
+    if (cloudAccount !== account) return;
+    account.online = online;
+    account.failed = false;
+    if (online || snapshot.revision > 0) acceptCloudPlanner(account, snapshot);
+    renderSyncStatus();
+  }, () => {
+    if (cloudAccount !== account) return;
+    account.online = false;
+    account.failed = true;
+    renderSyncStatus();
+  });
+}
+
+async function startCloudSync() {
+  const config = window.DAYMARK_FIREBASE_CONFIG;
+  if (!config) return;
+  byId("sync-controls").hidden = false;
+  renderSyncStatus();
+  try {
+    const { connectCloud } = await import("./cloud-sync.mjs");
+    cloud = connectCloud(config, emptyPlanner);
+    cloud.onAccount(switchCloudAccount, () => {
+      authMessage = "Sync unavailable";
+      renderSyncStatus();
+    });
+  } catch {
+    authMessage = "Sync unavailable";
+    renderSyncStatus();
+  }
+}
+
 function render() {
   const date = fromKey(today);
   byId("today-label").dateTime = today;
   byId("today-label").textContent = dateFormat.top.format(date);
   byId("clear-examples").hidden = ![...state.tasks, ...state.events].some((item) => item.sample);
-  byId("storage-label").textContent = storageAvailable ? "Saved on this device" : "Browser storage unavailable";
+  byId("storage-label").textContent = cloudAccount
+    ? "Account planner"
+    : storageAvailable ? "Saved on this device" : "Browser storage unavailable";
   byId("task-count").textContent = state.tasks.filter((task) => !task.done).length;
   byId("task-count").hidden = byId("task-count").textContent === "0";
+  renderSyncStatus();
 
   const timer = pomodoroFor();
   renderPomodoroCountdown(timer);
@@ -577,6 +731,10 @@ function collectionKey(kind) {
 const itemLabels = { task: "Task", event: "Event", session: "Session" };
 
 function openEditor(kind, id, opener) {
+  if (cloudAccount && cloudAccount.revision < 0) {
+    showSaveError(cloudAccount.failed ? "Sync is unavailable." : "Wait for your account planner to load.");
+    return;
+  }
   const item = id ? state[collectionKey(kind)].find((record) => record.id === id) : null;
   if (id && !item) return;
   const isSession = kind === "session";
@@ -584,12 +742,15 @@ function openEditor(kind, id, opener) {
     showToast("Create a task before scheduling a session.");
     return;
   }
-  editing = { kind, id };
+  editing = { kind, id, draftId: id ?? makeId() };
   editorOpener = opener;
   const timed = kind !== "task";
   const title = byId("item-title");
   const taskSelect = byId("linked-task");
   byId("editor-form").reset();
+  byId("editor-error").hidden = true;
+  byId("save-item").disabled = false;
+  byId("delete-item").disabled = false;
   byId("editor-title").textContent = isSession && !item ? "Schedule task" : `${item ? "Edit" : "New"} ${kind}`;
   byId("title-field").hidden = isSession;
   title.disabled = isSession;
@@ -645,9 +806,9 @@ function validateEditor() {
 }
 
 async function restoreItems(removed) {
-  let count = 0;
-  await updateState((latest) => {
+  const result = await updateState((latest, now, details) => {
     const restored = { ...latest };
+    let count = 0;
     for (const key of ["tasks", "events", "focusSessions"]) {
       if (!removed[key]?.length) continue;
       restored[key] = [...(latest[key] ?? [])];
@@ -658,15 +819,16 @@ async function restoreItems(removed) {
         count++;
       }
     }
-    return restored;
+    details.restored = count;
+    return count ? restored : latest;
   });
-  return count > 0;
+  return result?.restored;
 }
 
 function showToast(message, undo = null) {
   undoAction = undo;
   byId("toast").hidden = false;
-  byId("toast-message").textContent = storageAvailable ? message : `${message} Browser storage is unavailable.`;
+  byId("toast-message").textContent = cloudAccount || storageAvailable ? message : `${message} Browser storage is unavailable.`;
   byId("undo-action").hidden = !undo;
 }
 
@@ -680,6 +842,25 @@ for (const element of document.querySelectorAll("[data-icon]")) {
 }
 
 window.addEventListener("hashchange", () => showView(true));
+window.addEventListener("online", renderSyncStatus);
+window.addEventListener("offline", renderSyncStatus);
+byId("sync-account").addEventListener("click", async () => {
+  if (!authReady || authBusy) return;
+  authBusy = true;
+  authMessage = "";
+  renderSyncStatus();
+  try {
+    if (cloudAccount) await cloud.signOut();
+    else await cloud.signIn();
+  } catch (error) {
+    if (error?.code === "auth/popup-blocked") authMessage = "Allow pop-ups to sign in.";
+    else if (error?.code !== "auth/popup-closed-by-user") authMessage = cloudAccount ? "Couldn’t sign out." : "Couldn’t sign in.";
+  } finally {
+    authBusy = false;
+    renderSyncStatus();
+  }
+});
+
 byId("new-task").addEventListener("click", (event) => openEditor("task", null, event.currentTarget));
 byId("new-event").addEventListener("click", (event) => openEditor("event", null, event.currentTarget));
 byId("schedule-task").addEventListener("click", (event) => openEditor("session", null, event.currentTarget));
@@ -779,50 +960,55 @@ byId("editor-form").addEventListener("submit", async (event) => {
   validateEditor();
   if (!event.currentTarget.reportValidity()) return;
 
-  const { kind, id } = editing;
+  const activeEditor = editing;
+  const { kind, id } = activeEditor;
   const key = collectionKey(kind);
   const item = {
-    id: id || makeId(),
+    id: activeEditor.draftId,
     date: byId("item-date").value,
     ...(kind === "session" ? { taskId: byId("linked-task").value } : { title: byId("item-title").value.trim() }),
     ...(kind !== "task" && { start: byId("start-time").value, end: byId("end-time").value }),
   };
   byId("save-item").disabled = true;
   byId("delete-item").disabled = true;
-  let saved = false;
-  let missingTask = false;
-  await updateState((latest) => {
-    const existing = latest[key].find((record) => record.id === id);
+  byId("editor-error").hidden = true;
+  const result = await updateState((latest, now, details) => {
+    const existing = latest[key].find((record) => record.id === item.id);
     if (id && !existing) return latest;
     const task = item.taskId ? latest.tasks.find((record) => record.id === item.taskId) : null;
     if (kind === "session" && !task) {
-      missingTask = true;
+      details.missingTask = true;
       return latest;
     }
     const updated = kind === "task" ? { ...item, done: existing?.done ?? false } : item;
-    if (kind !== "task" && view === "calendar") selectedDate = item.date;
-    if (!id && kind === "task" && taskFilter === "completed") taskFilter = "all";
-    saved = true;
+    details.saved = true;
     const next = {
       ...latest,
-      [key]: existing ? latest[key].map((record) => record.id === id ? updated : record) : [...latest[key], updated],
+      [key]: existing ? latest[key].map((record) => record.id === item.id ? updated : record) : [...latest[key], updated],
     };
     if (task?.sample) {
       next.tasks = latest.tasks.map((record) => record.id === task.id ? { ...record, sample: false } : record);
     }
     return next;
   });
+  if (editing !== activeEditor || !byId("editor").open) return;
   byId("save-item").disabled = false;
   byId("delete-item").disabled = false;
-  if (missingTask) {
+  if (!result) return;
+  if (result.missingTask) {
     validateEditor();
     byId("linked-task").reportValidity();
     return;
   }
+  if (result.saved && kind !== "task" && view === "calendar") selectDate(fromKey(item.date));
+  if (result.saved && !id && kind === "task" && taskFilter === "completed") {
+    taskFilter = "all";
+    render();
+  }
   byId("editor").close();
   const label = itemLabels[kind];
   const action = id ? "updated" : kind === "session" ? "scheduled" : "added";
-  showToast(saved ? `${label} ${action}.` : `${label} was already removed.`);
+  showToast(result.saved ? `${label} ${action}.` : `${label} was already removed.`);
 });
 
 for (const id of ["close-editor", "cancel-editor"]) {
@@ -843,15 +1029,18 @@ byId("editor").addEventListener("close", () => {
 });
 
 byId("delete-item").addEventListener("click", async () => {
-  const { kind, id } = editing;
+  if (!editing || byId("delete-item").disabled) return;
+  const activeEditor = editing;
+  const { kind, id } = activeEditor;
   const key = collectionKey(kind);
-  const removed = {};
   byId("delete-item").disabled = true;
   byId("save-item").disabled = true;
-  await updateState((latest, now) => {
+  byId("editor-error").hidden = true;
+  const result = await updateState((latest, now, details) => {
     const index = latest[key].findIndex((item) => item.id === id);
     if (index < 0) return latest;
-    removed[key] = [{ item: latest[key][index], index }];
+    const removed = { [key]: [{ item: latest[key][index], index }] };
+    details.removed = removed;
     const next = { ...latest, [key]: latest[key].filter((item) => item.id !== id) };
     if (kind === "task") {
       removed.events = latest.events.flatMap((event, index) => event.taskId === id ? [{ item: event, index }] : []);
@@ -871,18 +1060,22 @@ byId("delete-item").addEventListener("click", async () => {
     }
     return next;
   });
+  if (editing !== activeEditor || !byId("editor").open) return;
   byId("delete-item").disabled = false;
   byId("save-item").disabled = false;
+  if (!result) return;
   byId("editor").close();
   const label = itemLabels[kind];
-  const hasSessions = removed.events?.length || removed.focusSessions?.length;
+  const removed = result.removed;
+  const hasSessions = removed?.events?.length || removed?.focusSessions?.length;
   const message = hasSessions ? "Task and its sessions deleted." : `${label} deleted.`;
-  showToast(removed[key] ? message : `${label} was already removed.`, removed[key] ? () => restoreItems(removed) : null);
+  showToast(removed ? message : `${label} was already removed.`, removed ? () => restoreItems(removed) : null);
 });
 
 byId("clear-examples").addEventListener("click", async () => {
-  const removed = {};
-  await updateState((latest) => {
+  const result = await updateState((latest, now, details) => {
+    const removed = {};
+    details.removed = removed;
     const updated = { ...latest };
     for (const key of ["tasks", "events"]) {
       removed[key] = latest[key].flatMap((item, index) => item.sample ? [{ item, index }] : []);
@@ -890,21 +1083,31 @@ byId("clear-examples").addEventListener("click", async () => {
     }
     return updated;
   });
-  showToast("Examples cleared.", () => restoreItems(removed));
+  if (!result) return;
+  showToast("Examples cleared.", () => restoreItems(result.removed));
   byId(views[view].primaryAction).focus();
 });
 
 byId("undo-action").addEventListener("click", async () => {
   if (!undoAction) return;
   const undo = undoAction;
-  undoAction = null;
-  showToast(await undo() ? "Restored." : "Nothing to restore.");
+  byId("undo-action").disabled = true;
+  try {
+    const restored = await undo();
+    if (undoAction === undo && restored !== undefined) {
+      showToast(restored ? "Restored." : "Nothing to restore.");
+    }
+  } finally {
+    byId("undo-action").disabled = false;
+  }
 });
 byId("dismiss-toast").addEventListener("click", dismissToast);
 
 window.addEventListener("storage", (event) => {
   if (event.key !== STORE_KEY && event.key !== null) return;
-  state = readState() ?? { version: 1, tasks: [], events: [] };
+  guestState = readGuestState() ?? emptyPlanner();
+  if (cloudAccount) return;
+  state = guestState;
   render();
   refreshTaskTime();
   if (editing) validateEditor();
@@ -922,22 +1125,24 @@ function refreshClock() {
 }
 
 let finishingPomodoro = false;
+let retryPomodoroAt = 0;
 async function tickPomodoro() {
   const timer = pomodoroFor();
   if (timer.startedAt === null) return;
   const now = Date.now();
+  renderPomodoroCountdown(timer, now);
   if (pomodoroRemaining(timer, now) === 0) {
-    if (finishingPomodoro) return;
+    if (finishingPomodoro || (cloudAccount && (!cloudAccount.online || now < retryPomodoroAt))) return;
     finishingPomodoro = true;
     try {
-      await updateState((latest) => latest);
+      const result = await updateState((latest) => latest, { quiet: true });
+      retryPomodoroAt = result ? 0 : now + 30_000;
       refreshTaskTime();
     } finally {
       finishingPomodoro = false;
     }
     return;
   }
-  renderPomodoroCountdown(timer, now);
   if (timer.phase === "focus" && timer.taskId && (view === "tasks" || editing?.kind === "task")) {
     refreshTaskTime(now);
   }
@@ -951,3 +1156,4 @@ document.addEventListener("visibilitychange", () => {
 });
 showView();
 tickPomodoro();
+startCloudSync();

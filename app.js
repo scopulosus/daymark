@@ -1,0 +1,953 @@
+"use strict";
+
+const STORE_KEY = "daymark.planner.v1";
+const POMODORO_DURATIONS = { focus: 25 * 60_000, short: 5 * 60_000, long: 15 * 60_000 };
+const DEFAULT_POMODORO = {
+  phase: "focus",
+  taskId: "",
+  startedAt: null,
+  remainingMs: POMODORO_DURATIONS.focus,
+  intervals: [],
+  completedFocus: 0,
+};
+const views = {
+  tasks: { title: "Tasks", primaryAction: "new-task" },
+  calendar: { title: "Calendar", primaryAction: "new-event" },
+  pomodoro: { title: "Pomodoro", primaryAction: "pomodoro-action" },
+};
+
+const icons = {
+  brand: '<rect x="5" y="6.5" width="14" height="13" rx="2.5"/><path d="M8 4v5m8-5v5m-7 5 2 2 4-4"/>',
+  list: '<rect x="3.5" y="3.5" width="17" height="17" rx="3.5"/><path d="m7 11.5 2.5 2.5 6-6"/>',
+  calendar: '<rect x="3.5" y="5.5" width="17" height="15" rx="3"/><path d="M7.5 3.5v4m9-4v4M3.5 10h17"/>',
+  workspace: '<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9 4.5v15"/>',
+  device: '<rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M8 20h8m-4-3.5V20"/>',
+  sparkles: '<path d="M12 2.5 13.9 8l5.6 2-5.6 2-1.9 5.5-2-5.5-5.5-2L10 8zM19 14v6m-3-3h6M5 13v6m-3-3h6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 1.8"/>',
+  done: '<circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/>',
+  check: '<path d="m5 12 4 4 10-10"/>',
+  edit: '<path d="m14 5 5 5m-13 8-1 1 1-5 9.5-9.5a2.8 2.8 0 0 1 4 4L10 18z"/>',
+  left: '<path d="m14 6-6 6 6 6"/>',
+  right: '<path d="m10 6 6 6-6 6"/>',
+  trash: '<path d="M4.5 6.5h15m-10-2h5m-8 2 .8 13h9.4l.8-13M10 10v6m4-6v6"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+};
+
+const byId = (id) => document.getElementById(id);
+const makeId = () => crypto.randomUUID?.() || `item-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+const icon = (name) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${icons[name]}</svg>`;
+const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+})[char]);
+
+const dateFormat = {
+  full: new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
+  top: new Intl.DateTimeFormat("en-GB", { weekday: "long", day: "numeric", month: "long" }),
+  weekday: new Intl.DateTimeFormat("en-GB", { weekday: "long" }),
+  agenda: new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" }),
+  month: new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric" }),
+  monthShort: new Intl.DateTimeFormat("en-GB", { month: "short" }),
+  short: new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" }),
+  shortYear: new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" }),
+};
+
+function dateAt(year, month, day) {
+  const date = new Date(2000, 0, 1, 12);
+  date.setFullYear(year, month, day);
+  return date;
+}
+
+function dateKey(date) {
+  return [
+    String(date.getFullYear()).padStart(4, "0"),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0"),
+  ].join("-");
+}
+
+function fromKey(key) {
+  const [year, month, day] = key.split("-").map(Number);
+  return dateAt(year, month - 1, day);
+}
+
+function addDays(date, amount) {
+  return dateAt(date.getFullYear(), date.getMonth(), date.getDate() + amount);
+}
+
+function inDateRange(date) {
+  return date.getFullYear() >= 1 && date.getFullYear() <= 9999;
+}
+
+let today = dateKey(new Date());
+let selectedDate = today;
+let taskFilter = "all";
+let view = "tasks";
+let storageAvailable = true;
+let editing = null;
+let editorOpener = null;
+let undoAction = null;
+
+function exampleState() {
+  const inDays = (days) => dateKey(addDays(fromKey(today), days));
+  return {
+    version: 1,
+    tasks: [
+      { id: "example-task-1", title: "Review project notes", date: today, done: false, sample: true },
+      { id: "example-task-2", title: "Send weekly update", date: today, done: false, sample: true },
+      { id: "example-task-3", title: "Review next week’s priorities", date: inDays(2), done: false, sample: true },
+      { id: "example-task-4", title: "Book a project check-in", date: inDays(5), done: false, sample: true },
+      { id: "example-task-5", title: "Organise reading list", date: "", done: false, sample: true },
+      { id: "example-task-6", title: "Outline project milestones", date: inDays(-1), done: true, sample: true },
+      { id: "example-task-7", title: "Set up weekly planner", date: "", done: true, sample: true },
+    ],
+    events: [
+      { id: "example-event-1", title: "Weekly planning", date: inDays(1), start: "10:00", end: "10:30", sample: true },
+      { id: "example-event-2", title: "Team check-in", date: inDays(4), start: "14:00", end: "", sample: true },
+    ],
+  };
+}
+
+function readState() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(STORE_KEY));
+    if (stored?.version === 1 && Array.isArray(stored.tasks) && Array.isArray(stored.events)) {
+      return stored;
+    }
+  } catch {
+    storageAvailable = false;
+  }
+  return null;
+}
+
+function saveState(value) {
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify(value));
+    storageAvailable = true;
+  } catch {
+    storageAvailable = false;
+  }
+}
+
+const storedState = readState();
+let state = storedState ?? exampleState();
+if (!storedState) saveState(state);
+
+async function updateState(change) {
+  let applied = false;
+  const apply = () => {
+    applied = true;
+    const latest = storageAvailable ? (readState() ?? state) : state;
+    const now = Date.now();
+    state = change(completePomodoro(latest, now), now);
+    saveState(state);
+    render();
+  };
+  if (navigator.locks) {
+    try {
+      await navigator.locks.request(STORE_KEY, apply);
+      return;
+    } catch (error) {
+      if (applied) throw error;
+    }
+  }
+  apply();
+}
+
+function pomodoroFor(planner = state) {
+  return planner.pomodoro ?? DEFAULT_POMODORO;
+}
+
+function pomodoroRemaining(timer, now) {
+  if (timer.startedAt === null) return timer.remainingMs;
+  return Math.max(0, timer.remainingMs - Math.max(0, now - timer.startedAt));
+}
+
+function pausePomodoro(timer, now) {
+  if (timer.startedAt === null) return timer;
+  const remainingMs = pomodoroRemaining(timer, now);
+  const end = timer.startedAt + timer.remainingMs - remainingMs;
+  const intervals = timer.phase === "focus" && end > timer.startedAt
+    ? [...timer.intervals, [timer.startedAt, end]]
+    : timer.intervals;
+  return { ...timer, startedAt: null, remainingMs, intervals };
+}
+
+function newPomodoroPhase(timer, phase) {
+  return { ...timer, phase, startedAt: null, remainingMs: POMODORO_DURATIONS[phase], intervals: [] };
+}
+
+function focusRecord(timer) {
+  return { id: makeId(), taskId: timer.taskId, intervals: timer.intervals };
+}
+
+function recordPomodoro(planner, timer) {
+  const next = { ...planner, pomodoro: { ...timer, intervals: [] } };
+  if (timer.intervals.length && planner.tasks.some((task) => task.id === timer.taskId)) {
+    next.focusSessions = [...(planner.focusSessions ?? []), focusRecord(timer)];
+  }
+  return next;
+}
+
+function completePomodoro(planner, now) {
+  const timer = pomodoroFor(planner);
+  if (timer.startedAt === null || pomodoroRemaining(timer, now) > 0) return planner;
+  const complete = pausePomodoro(timer, now);
+  if (timer.phase === "focus") complete.completedFocus++;
+  return recordPomodoro(planner, complete);
+}
+
+function resetPomodoro(planner, now, phase) {
+  const timer = pomodoroFor(planner);
+  const saved = recordPomodoro(planner, pausePomodoro(timer, now));
+  return { ...saved, pomodoro: newPomodoroPhase(saved.pomodoro, phase) };
+}
+
+function dueLabel(key) {
+  if (key === today) return "Today";
+  const date = fromKey(key);
+  const format = date.getFullYear() === fromKey(today).getFullYear() ? "short" : "shortYear";
+  return dateFormat[format].format(date);
+}
+
+function eventTime(event) {
+  if (!event.start) return "All day";
+  return event.end ? `${event.start}–${event.end}` : event.start;
+}
+
+function sessionTimestamp(day, time) {
+  const date = fromKey(day);
+  const [hours, minutes] = time.split(":").map(Number);
+  date.setHours(hours, minutes, 0, 0);
+  return date.getHours() === hours && date.getMinutes() === minutes ? date.getTime() : NaN;
+}
+
+// Merge overlapping blocks so each second is counted once for a task.
+function coveredTime(blocks, until = Infinity) {
+  let duration = 0;
+  let coveredUntil = -Infinity;
+  for (const [start, end] of blocks.sort((a, b) => a[0] - b[0])) {
+    const from = Math.max(start, coveredUntil);
+    const to = Math.min(end, until);
+    if (to <= from) continue;
+    duration += to - from;
+    coveredUntil = to;
+  }
+  return Math.floor(duration / 1_000);
+}
+
+function taskTimes(now = Date.now()) {
+  const groups = new Map();
+  const blocksFor = (taskId) => {
+    if (!groups.has(taskId)) groups.set(taskId, { booked: [], focused: [] });
+    return groups.get(taskId);
+  };
+  for (const { taskId, date, start, end } of state.events) {
+    if (!taskId || !date || !start || !end) continue;
+    const from = sessionTimestamp(date, start);
+    const to = sessionTimestamp(date, end);
+    if (!(to > from)) continue;
+    blocksFor(taskId).booked.push([from, to]);
+  }
+  for (const record of state.focusSessions ?? []) {
+    blocksFor(record.taskId).focused.push(...record.intervals);
+  }
+  const timer = pomodoroFor();
+  if (timer.phase === "focus" && timer.taskId && (timer.startedAt !== null || timer.intervals.length)) {
+    blocksFor(timer.taskId).focused.push(...pausePomodoro(timer, now).intervals);
+  }
+
+  const times = new Map();
+  for (const [taskId, { booked, focused }] of groups) {
+    const scheduled = coveredTime(booked);
+    const elapsed = coveredTime([...booked, ...focused], now);
+    times.set(taskId, { scheduled, elapsed, remaining: Math.max(0, scheduled - elapsed) });
+  }
+  return times;
+}
+
+function durationLabel(seconds) {
+  if (seconds > 0 && seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (!hours) return `${rest}m`;
+  return rest ? `${hours}h ${rest}m` : `${hours}h`;
+}
+
+function timeBreakdown({ scheduled = 0, elapsed = 0, remaining = 0 } = {}) {
+  return `
+    <div><dt>Scheduled</dt><dd>${durationLabel(scheduled)}</dd></div>
+    <div><dt>Elapsed</dt><dd>${durationLabel(elapsed)}</dd></div>
+    <div><dt>Remaining</dt><dd>${durationLabel(remaining)}</dd></div>`;
+}
+
+function refreshTaskTime(now = Date.now()) {
+  const summaries = document.querySelectorAll("[data-time-task]");
+  if (!summaries.length) return;
+  const times = taskTimes(now);
+  for (const summary of summaries) {
+    const content = timeBreakdown(times.get(summary.dataset.timeTask));
+    if (summary.innerHTML !== content) summary.innerHTML = content;
+  }
+}
+
+function entryMeta(entry) {
+  if (entry.kind === "session") return `Task session · ${eventTime(entry)}`;
+  if (entry.kind === "event") return `Event · ${eventTime(entry)}`;
+  return entry.done ? "Completed task" : "Task deadline";
+}
+
+function datedEntries() {
+  const taskTitles = new Map(state.tasks.map((task) => [task.id, task.title]));
+  const events = state.events
+    .filter((event) => !event.taskId || taskTitles.has(event.taskId))
+    .map((event) => event.taskId
+      ? { ...event, title: taskTitles.get(event.taskId), kind: "session" }
+      : { ...event, kind: "event" });
+  return [
+    ...state.tasks.filter((task) => task.date).map((task) => ({ ...task, kind: "task" })),
+    ...events,
+  ].sort((a, b) =>
+    a.date.localeCompare(b.date) ||
+    (a.start || "").localeCompare(b.start || "") ||
+    a.title.localeCompare(b.title)
+  );
+}
+
+function renderMetrics() {
+  const open = state.tasks.filter((task) => !task.done);
+  const completed = state.tasks.length - open.length;
+  const dueToday = open.filter((task) => task.date === today).length;
+  const percent = state.tasks.length ? Math.round(completed * 100 / state.tasks.length) : 0;
+
+  byId("task-metrics").innerHTML = [
+    { title: "Open tasks", value: open.length, icon: "list", tone: "violet" },
+    { title: "Due today", value: dueToday, icon: "clock", tone: "amber" },
+    { title: "Completed", value: completed, icon: "done", tone: "green" },
+  ].map((metric) => `
+    <div class="metric">
+      <span class="metric-icon tone-${metric.tone}">${icon(metric.icon)}</span>
+      <div class="metric-details"><span class="metric-label">${metric.title}</span><strong class="metric-value">${metric.value}</strong></div>
+    </div>`).join("");
+
+  byId("task-progress").innerHTML = `
+    <div><h2 id="progress-title">Task progress</h2><p>${completed} of ${state.tasks.length} tasks completed</p></div>
+    <div class="progress-ring" style="--progress: ${percent}%" aria-hidden="true"><span>${percent}%</span></div>`;
+}
+
+function taskGroupIndex(task) {
+  if (task.done) return 4;
+  if (!task.date) return 3;
+  if (task.date < today) return 0;
+  return task.date === today ? 1 : 2;
+}
+
+function taskRow(task, time) {
+  const title = escapeHtml(task.title);
+  const id = escapeHtml(task.id);
+  const dateTone = !task.done && task.date <= today
+    ? (task.date === today ? "is-today" : "is-overdue")
+    : "";
+  const deadline = task.date
+    ? `<time class="date-badge ${dateTone}" datetime="${task.date}" aria-label="Deadline ${dateFormat.full.format(fromKey(task.date))}">${icon("calendar")}${dueLabel(task.date)}</time>`
+    : "<span></span>";
+  return `
+    <li class="task-row ${task.done ? "is-done" : ""}">
+      <input class="task-check" type="checkbox" data-task-id="${id}" aria-label="${title}" ${task.done ? "checked" : ""}>
+      <span class="item-title">${title}</span>
+      ${deadline}
+      <button type="button" class="icon-button edit-button" data-edit="task" data-id="${id}" aria-label="Edit ${title}">${icon("edit")}</button>
+      ${time ? `<dl class="task-time task-time-inline" data-time-task="${id}" aria-label="Task time for ${title}">${timeBreakdown(time)}</dl>` : ""}
+    </li>`;
+}
+
+function renderTaskList() {
+  for (const button of byId("task-filters").querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.filter === taskFilter));
+  }
+  const groups = ["Overdue", "Today", "Upcoming", "No deadline", "Completed"].map((label) => ({ label, tasks: [] }));
+  const tasks = [...state.tasks].sort((a, b) => (a.date || "9999-12-31").localeCompare(b.date || "9999-12-31"));
+  for (const task of tasks) {
+    if (taskFilter === "open" && task.done) continue;
+    if (taskFilter === "completed" && !task.done) continue;
+    groups[taskGroupIndex(task)].tasks.push(task);
+  }
+  const times = taskTimes();
+  const content = groups.filter((group) => group.tasks.length).map((group) => `
+    <section class="task-group">
+      <h3>${group.label}</h3><ul class="task-rows">${group.tasks.map((task) => taskRow(task, times.get(task.id))).join("")}</ul>
+    </section>`).join("");
+  const emptyMessage = {
+    all: "No tasks yet",
+    open: "No open tasks",
+    completed: "No completed tasks",
+  }[taskFilter];
+
+  byId("task-list").innerHTML = content || `
+    <div class="empty"><strong>${emptyMessage}</strong>
+      ${taskFilter === "completed" ? "" : '<button type="button" class="button secondary" data-new-task>Add a task</button>'}
+    </div>`;
+}
+
+function renderUpcoming(entries) {
+  const upcoming = entries.filter((entry) => entry.date >= today && !entry.done).slice(0, 4);
+  byId("upcoming-list").innerHTML = upcoming.length
+    ? `<div class="upcoming-list">${upcoming.map((entry) => {
+        const date = fromKey(entry.date);
+        return `<button class="upcoming-item" type="button" data-jump="${entry.date}"
+          aria-label="${escapeHtml(entry.title)}, ${dateFormat.full.format(date)}, ${entryMeta(entry)}">
+          <time class="date-tile ${entry.kind}" datetime="${entry.date}">
+            <strong>${date.getDate()}</strong><span>${dateFormat.monthShort.format(date)}</span>
+          </time>
+          <span class="upcoming-details"><span class="item-title">${escapeHtml(entry.title)}</span><span class="item-meta">${entryMeta(entry)}</span></span>
+        </button>`;
+      }).join("")}</div>`
+    : '<p class="empty">No upcoming deadlines or events.</p>';
+}
+
+function renderCalendar(entries) {
+  const selected = fromKey(selectedDate);
+  const year = selected.getFullYear();
+  const month = selected.getMonth();
+  const firstDay = dateAt(year, month, 1);
+  const dayOffset = (firstDay.getDay() + 6) % 7;
+  const daysInMonth = dateAt(year, month + 1, 0).getDate();
+  const cellCount = Math.ceil((dayOffset + daysInMonth) / 7) * 7;
+  const entriesByDate = new Map();
+  for (const entry of entries) {
+    if (!entriesByDate.has(entry.date)) entriesByDate.set(entry.date, []);
+    entriesByDate.get(entry.date).push(entry);
+  }
+
+  byId("month-title").textContent = dateFormat.month.format(selected);
+  byId("previous-month").disabled = year === 1 && month === 0;
+  byId("next-month").disabled = year === 9999 && month === 11;
+  byId("calendar-grid").innerHTML = Array.from({ length: cellCount }, (_, index) => {
+    const date = addDays(firstDay, index - dayOffset);
+    if (!inDateRange(date)) return '<span class="calendar-day outside-month" aria-hidden="true"></span>';
+    const key = dateKey(date);
+    const items = entriesByDate.get(key) ?? [];
+    const countLabel = items.length ? `, ${items.length} ${items.length === 1 ? "item" : "items"}` : "";
+    return `<button type="button" class="calendar-day ${date.getMonth() !== month ? "outside-month" : ""}"
+      data-date="${key}" aria-label="${dateFormat.full.format(date)}${countLabel}" aria-pressed="${key === selectedDate}"
+      tabindex="${key === selectedDate ? 0 : -1}" ${key === today ? 'aria-current="date"' : ""}>
+      <span class="day-number">${date.getDate()}</span>
+      ${items.slice(0, 2).map((entry) => `<span class="calendar-entry ${entry.kind} ${entry.done ? "completed" : ""}" aria-hidden="true">${entry.kind === "session" ? `${entry.start} ` : ""}${escapeHtml(entry.title)}</span>`).join("")}
+      ${items.length > 2 ? `<span class="more-entries" aria-hidden="true">+${items.length - 2} more</span>` : ""}
+    </button>`;
+  }).join("");
+  renderAgenda(entriesByDate.get(selectedDate) ?? [], selected);
+}
+
+function renderAgenda(entries, date) {
+  const styles = {
+    task: { tone: "violet", icon: "list" },
+    event: { tone: "green", icon: "calendar" },
+    session: { tone: "blue", icon: "clock" },
+  };
+  byId("agenda-title").textContent = dateFormat.agenda.format(date);
+  byId("agenda-subtitle").textContent = `${dateFormat.weekday.format(date)}${selectedDate === today ? " · Today" : ""}`;
+  byId("day-agenda").innerHTML = entries.length
+    ? `<ul class="agenda-list">${entries.map((entry) => `
+        <li><button type="button" class="agenda-item" data-edit="${entry.kind}" data-id="${escapeHtml(entry.id)}">
+          <span class="agenda-icon tone-${styles[entry.kind].tone}">${icon(entry.done ? "done" : styles[entry.kind].icon)}</span>
+          <span class="upcoming-details"><span class="item-title">${escapeHtml(entry.title)}</span><span class="item-meta">${entryMeta(entry)}</span></span>
+          <span class="edit-symbol">${icon("edit")}</span>
+        </button></li>`).join("")}</ul>`
+    : '<p class="empty">No deadlines or events for this day.</p>';
+}
+
+function taskOptions(placeholder) {
+  const tasks = [...state.tasks].sort((a, b) => Number(a.done) - Number(b.done) || a.title.localeCompare(b.title));
+  return `<option value="">${placeholder}</option>` + tasks.map((task) =>
+    `<option value="${escapeHtml(task.id)}">${escapeHtml(task.title)}${task.done ? " (completed)" : ""}</option>`
+  ).join("");
+}
+
+function nextPomodoroPhase(timer) {
+  if (timer.phase !== "focus") return "focus";
+  return timer.completedFocus % 4 === 0 ? "long" : "short";
+}
+
+function pomodoroAction(timer) {
+  if (timer.startedAt !== null) return "pause";
+  return timer.remainingMs === 0 ? "next" : "start";
+}
+
+function renderPomodoroCountdown(timer, now = Date.now()) {
+  const seconds = Math.ceil(pomodoroRemaining(timer, now) / 1_000);
+  const minutesText = String(Math.floor(seconds / 60)).padStart(2, "0");
+  const secondsText = String(seconds % 60).padStart(2, "0");
+  const label = `${minutesText}:${secondsText}`;
+  const digits = byId("pomodoro-digits");
+  const clock = byId("pomodoro-clock");
+  const badge = byId("pomodoro-nav-time");
+  const duration = POMODORO_DURATIONS[timer.phase];
+
+  if (digits.textContent !== label) digits.textContent = label;
+  clock.dataset.phase = timer.phase;
+  clock.style.setProperty("--timer-progress", `${seconds * 1_000 / duration * 100}%`);
+  badge.hidden = timer.startedAt === null && timer.remainingMs === duration;
+  if (badge.textContent !== label) badge.textContent = label;
+}
+
+function renderPomodoro(timer) {
+  const picker = byId("pomodoro-task");
+  picker.innerHTML = taskOptions("No task selected");
+  picker.value = state.tasks.some((task) => task.id === timer.taskId) ? timer.taskId : "";
+  for (const button of byId("pomodoro-modes").querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.phase === timer.phase));
+  }
+
+  const action = pomodoroAction(timer);
+  const ready = action === "start" && timer.remainingMs === POMODORO_DURATIONS[timer.phase];
+  const nextLabel = { focus: "Start focus", short: "Start short break", long: "Start long break" };
+  const button = byId("pomodoro-action");
+  button.dataset.action = action;
+  button.textContent = { pause: "Pause", next: nextLabel[nextPomodoroPhase(timer)], start: ready ? "Start" : "Resume" }[action];
+  byId("pomodoro-reset").disabled = ready;
+
+  const status = byId("pomodoro-status");
+  const label = {
+    pause: timer.phase === "focus" ? "Focusing" : "On a break",
+    next: timer.phase === "focus" ? "Focus complete" : "Break complete",
+    start: ready ? "Ready" : "Paused",
+  }[action];
+  if (status.textContent !== label) status.textContent = label;
+}
+
+function render() {
+  const date = fromKey(today);
+  byId("today-label").dateTime = today;
+  byId("today-label").textContent = dateFormat.top.format(date);
+  byId("clear-examples").hidden = ![...state.tasks, ...state.events].some((item) => item.sample);
+  byId("storage-label").textContent = storageAvailable ? "Saved on this device" : "Browser storage unavailable";
+  byId("task-count").textContent = state.tasks.filter((task) => !task.done).length;
+  byId("task-count").hidden = byId("task-count").textContent === "0";
+
+  const timer = pomodoroFor();
+  renderPomodoroCountdown(timer);
+  if (view === "pomodoro") {
+    renderPomodoro(timer);
+    return;
+  }
+
+  const entries = datedEntries();
+  if (view === "calendar") {
+    renderCalendar(entries);
+  } else {
+    renderMetrics();
+    renderTaskList();
+    renderUpcoming(entries);
+  }
+}
+
+function showView(focusHeading = false) {
+  const requested = location.hash.slice(1);
+  view = Object.hasOwn(views, requested) ? requested : "tasks";
+  for (const name of Object.keys(views)) {
+    byId(`${name}-view`).hidden = name !== view;
+    byId(`${name}-link`).toggleAttribute("aria-current", name === view);
+    if (name === view) byId(`${name}-link`).setAttribute("aria-current", "page");
+  }
+  document.title = `Daymark · ${views[view].title}`;
+  render();
+  if (focusHeading) byId(`${view}-title`).focus();
+}
+
+function selectDate(date, focusDay = false) {
+  if (!inDateRange(date)) return;
+  selectedDate = dateKey(date);
+  renderCalendar(datedEntries());
+  if (focusDay) byId("calendar-grid").querySelector('[aria-pressed="true"]')?.focus();
+}
+
+function shiftMonth(amount) {
+  const date = fromKey(selectedDate);
+  const first = dateAt(date.getFullYear(), date.getMonth() + amount, 1);
+  const last = dateAt(first.getFullYear(), first.getMonth() + 1, 0);
+  selectDate(dateAt(first.getFullYear(), first.getMonth(), Math.min(date.getDate(), last.getDate())));
+}
+
+function collectionKey(kind) {
+  return kind === "task" ? "tasks" : "events";
+}
+
+const itemLabels = { task: "Task", event: "Event", session: "Session" };
+
+function openEditor(kind, id, opener) {
+  const item = id ? state[collectionKey(kind)].find((record) => record.id === id) : null;
+  if (id && !item) return;
+  const isSession = kind === "session";
+  if (isSession && !state.tasks.length) {
+    showToast("Create a task before scheduling a session.");
+    return;
+  }
+  editing = { kind, id };
+  editorOpener = opener;
+  const timed = kind !== "task";
+  const title = byId("item-title");
+  const taskSelect = byId("linked-task");
+  byId("editor-form").reset();
+  byId("editor-title").textContent = isSession && !item ? "Schedule task" : `${item ? "Edit" : "New"} ${kind}`;
+  byId("title-field").hidden = isSession;
+  title.disabled = isSession;
+  title.value = item?.title ?? "";
+  title.placeholder = timed ? "e.g. Team meeting" : "e.g. Review project notes";
+  byId("linked-task-field").hidden = !isSession;
+  taskSelect.disabled = !isSession;
+  taskSelect.required = isSession;
+  if (isSession) {
+    taskSelect.innerHTML = taskOptions("Select a task");
+    taskSelect.value = item?.taskId ?? (state.tasks.length === 1 ? state.tasks[0].id : "");
+  }
+  byId("date-label").textContent = timed ? "Date" : "Deadline (optional)";
+  byId("item-date").required = timed;
+  byId("item-date").value = item?.date ?? (timed ? selectedDate : "");
+  byId("event-times").hidden = !timed;
+  byId("time-hint").hidden = kind !== "event";
+  byId("start-time").value = item?.start ?? "";
+  byId("start-time").required = isSession;
+  byId("end-time").value = item?.end ?? "";
+  byId("end-time").required = isSession;
+  const timeDetail = byId("task-time-detail");
+  timeDetail.hidden = kind !== "task" || !item;
+  if (!timeDetail.hidden) {
+    timeDetail.dataset.timeTask = item.id;
+    timeDetail.innerHTML = timeBreakdown(taskTimes().get(item.id));
+  } else {
+    delete timeDetail.dataset.timeTask;
+  }
+  byId("delete-item").hidden = !item;
+  byId("save-item").textContent = item ? "Save changes" : isSession ? "Schedule session" : `Add ${kind}`;
+  validateEditor();
+  byId("editor").showModal();
+  (isSession ? taskSelect : title).focus();
+}
+
+function validateEditor() {
+  const kind = editing?.kind;
+  const title = byId("item-title");
+  title.setCustomValidity(title.value && !title.value.trim() ? "Enter a title." : "");
+  const taskSelect = byId("linked-task");
+  const missingTask = kind === "session" && taskSelect.value && !state.tasks.some((task) => task.id === taskSelect.value);
+  taskSelect.setCustomValidity(missingTask ? "Select a task that still exists." : "");
+  const date = byId("item-date").value;
+  const start = byId("start-time");
+  const end = byId("end-time");
+  const invalidStart = kind === "session" && date && start.value && !Number.isFinite(sessionTimestamp(date, start.value));
+  const unavailableEnd = kind === "session" && date && end.value && !Number.isFinite(sessionTimestamp(date, end.value));
+  const invalidEnd = kind !== "task" && end.value && (!start.value || end.value <= start.value);
+  start.setCustomValidity(invalidStart ? "That time does not exist on this date." : "");
+  end.setCustomValidity(invalidEnd ? "Choose an end time after the start time." : "");
+  if (unavailableEnd) end.setCustomValidity("That time does not exist on this date.");
+}
+
+async function restoreItems(removed) {
+  let count = 0;
+  await updateState((latest) => {
+    const restored = { ...latest };
+    for (const key of ["tasks", "events", "focusSessions"]) {
+      if (!removed[key]?.length) continue;
+      restored[key] = [...(latest[key] ?? [])];
+      for (const { item, index } of removed[key]) {
+        if (item.taskId && !restored.tasks.some((task) => task.id === item.taskId)) continue;
+        if (restored[key].some((record) => record.id === item.id)) continue;
+        restored[key].splice(index, 0, item);
+        count++;
+      }
+    }
+    return restored;
+  });
+  return count > 0;
+}
+
+function showToast(message, undo = null) {
+  undoAction = undo;
+  byId("toast").hidden = false;
+  byId("toast-message").textContent = storageAvailable ? message : `${message} Browser storage is unavailable.`;
+  byId("undo-action").hidden = !undo;
+}
+
+function dismissToast() {
+  undoAction = null;
+  byId("toast").hidden = true;
+}
+
+for (const element of document.querySelectorAll("[data-icon]")) {
+  element.innerHTML = icon(element.dataset.icon);
+}
+
+window.addEventListener("hashchange", () => showView(true));
+byId("new-task").addEventListener("click", (event) => openEditor("task", null, event.currentTarget));
+byId("new-event").addEventListener("click", (event) => openEditor("event", null, event.currentTarget));
+byId("schedule-task").addEventListener("click", (event) => openEditor("session", null, event.currentTarget));
+byId("agenda-add").addEventListener("click", (event) => openEditor("event", null, event.currentTarget));
+
+byId("pomodoro-modes").addEventListener("click", (event) => {
+  const phase = event.target.closest("[data-phase]")?.dataset.phase;
+  if (!Object.hasOwn(POMODORO_DURATIONS, phase)) return;
+  return updateState((latest, now) =>
+    phase === pomodoroFor(latest).phase ? latest : resetPomodoro(latest, now, phase)
+  );
+});
+
+byId("pomodoro-action").addEventListener("click", (event) => {
+  const action = event.currentTarget.dataset.action;
+  return updateState((latest, now) => {
+    const timer = pomodoroFor(latest);
+    if (action !== pomodoroAction(timer)) return latest;
+    if (action === "pause") return { ...latest, pomodoro: pausePomodoro(timer, now) };
+    const ready = action === "next" ? newPomodoroPhase(timer, nextPomodoroPhase(timer)) : timer;
+    return { ...latest, pomodoro: { ...ready, startedAt: now } };
+  });
+});
+
+byId("pomodoro-reset").addEventListener("click", () =>
+  updateState((latest, now) => resetPomodoro(latest, now, pomodoroFor(latest).phase))
+);
+
+byId("pomodoro-task").addEventListener("change", (event) => {
+  const taskId = event.currentTarget.value;
+  return updateState((latest) => {
+    const task = latest.tasks.find((record) => record.id === taskId);
+    const next = { ...latest, pomodoro: { ...pomodoroFor(latest), taskId: task?.id ?? "" } };
+    if (task?.sample) {
+      next.tasks = latest.tasks.map((record) => record.id === task.id ? { ...record, sample: false } : record);
+    }
+    return next;
+  });
+});
+
+byId("task-filters").addEventListener("click", (event) => {
+  const filter = event.target.closest("[data-filter]")?.dataset.filter;
+  if (!filter) return;
+  taskFilter = filter;
+  renderTaskList();
+});
+
+byId("task-list").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-new-task]");
+  if (button) openEditor("task", null, button);
+});
+
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-edit]");
+  if (button) openEditor(button.dataset.edit, button.dataset.id, button);
+});
+
+byId("task-list").addEventListener("change", async (event) => {
+  const { taskId } = event.target.dataset;
+  if (!taskId) return;
+  const done = event.target.checked;
+  await updateState((latest) => ({
+    ...latest,
+    tasks: latest.tasks.map((task) => task.id === taskId ? { ...task, done } : task),
+  }));
+  if (view === "tasks" && (document.activeElement === document.body || !document.activeElement)) {
+    const checkbox = byId("task-list").querySelector(`[data-task-id="${CSS.escape(taskId)}"]`);
+    (checkbox ?? byId("task-filters").querySelector('[aria-pressed="true"]'))?.focus();
+  }
+});
+
+byId("upcoming-list").addEventListener("click", (event) => {
+  const date = event.target.closest("[data-jump]")?.dataset.jump;
+  if (!date) return;
+  selectedDate = date;
+  location.hash = "calendar";
+});
+
+byId("previous-month").addEventListener("click", () => shiftMonth(-1));
+byId("next-month").addEventListener("click", () => shiftMonth(1));
+byId("calendar-today").addEventListener("click", () => selectDate(fromKey(today)));
+byId("calendar-grid").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-date]");
+  if (button) selectDate(fromKey(button.dataset.date), true);
+});
+byId("calendar-grid").addEventListener("keydown", (event) => {
+  const movement = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+  if (!Object.hasOwn(movement, event.key)) return;
+  event.preventDefault();
+  selectDate(addDays(fromKey(selectedDate), movement[event.key]), true);
+});
+
+byId("editor-form").addEventListener("input", validateEditor);
+byId("editor-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!editing || byId("save-item").disabled) return;
+  validateEditor();
+  if (!event.currentTarget.reportValidity()) return;
+
+  const { kind, id } = editing;
+  const key = collectionKey(kind);
+  const item = {
+    id: id || makeId(),
+    date: byId("item-date").value,
+    ...(kind === "session" ? { taskId: byId("linked-task").value } : { title: byId("item-title").value.trim() }),
+    ...(kind !== "task" && { start: byId("start-time").value, end: byId("end-time").value }),
+  };
+  byId("save-item").disabled = true;
+  byId("delete-item").disabled = true;
+  let saved = false;
+  let missingTask = false;
+  await updateState((latest) => {
+    const existing = latest[key].find((record) => record.id === id);
+    if (id && !existing) return latest;
+    const task = item.taskId ? latest.tasks.find((record) => record.id === item.taskId) : null;
+    if (kind === "session" && !task) {
+      missingTask = true;
+      return latest;
+    }
+    const updated = kind === "task" ? { ...item, done: existing?.done ?? false } : item;
+    if (kind !== "task" && view === "calendar") selectedDate = item.date;
+    if (!id && kind === "task" && taskFilter === "completed") taskFilter = "all";
+    saved = true;
+    const next = {
+      ...latest,
+      [key]: existing ? latest[key].map((record) => record.id === id ? updated : record) : [...latest[key], updated],
+    };
+    if (task?.sample) {
+      next.tasks = latest.tasks.map((record) => record.id === task.id ? { ...record, sample: false } : record);
+    }
+    return next;
+  });
+  byId("save-item").disabled = false;
+  byId("delete-item").disabled = false;
+  if (missingTask) {
+    validateEditor();
+    byId("linked-task").reportValidity();
+    return;
+  }
+  byId("editor").close();
+  const label = itemLabels[kind];
+  const action = id ? "updated" : kind === "session" ? "scheduled" : "added";
+  showToast(saved ? `${label} ${action}.` : `${label} was already removed.`);
+});
+
+for (const id of ["close-editor", "cancel-editor"]) {
+  byId(id).addEventListener("click", () => byId("editor").close());
+}
+byId("editor").addEventListener("close", () => {
+  if (editorOpener?.isConnected) {
+    editorOpener.focus();
+  } else if (editing?.id) {
+    const button = byId(`${view}-view`).querySelector(`[data-edit="${editing.kind}"][data-id="${CSS.escape(editing.id)}"]`);
+    (button ?? byId(views[view].primaryAction)).focus();
+  } else {
+    byId(views[view].primaryAction).focus();
+  }
+  editing = null;
+  editorOpener = null;
+  delete byId("task-time-detail").dataset.timeTask;
+});
+
+byId("delete-item").addEventListener("click", async () => {
+  const { kind, id } = editing;
+  const key = collectionKey(kind);
+  const removed = {};
+  byId("delete-item").disabled = true;
+  byId("save-item").disabled = true;
+  await updateState((latest, now) => {
+    const index = latest[key].findIndex((item) => item.id === id);
+    if (index < 0) return latest;
+    removed[key] = [{ item: latest[key][index], index }];
+    const next = { ...latest, [key]: latest[key].filter((item) => item.id !== id) };
+    if (kind === "task") {
+      removed.events = latest.events.flatMap((event, index) => event.taskId === id ? [{ item: event, index }] : []);
+      next.events = latest.events.filter((event) => event.taskId !== id);
+      const records = latest.focusSessions ?? [];
+      removed.focusSessions = records.flatMap((item, index) => item.taskId === id ? [{ item, index }] : []);
+      if (removed.focusSessions.length) next.focusSessions = records.filter((record) => record.taskId !== id);
+
+      const timer = pomodoroFor(latest);
+      if (timer.taskId === id) {
+        const paused = pausePomodoro(timer, now);
+        if (paused.intervals.length) {
+          removed.focusSessions.push({ item: focusRecord(paused), index: records.length });
+        }
+        next.pomodoro = { ...paused, taskId: "", intervals: [], startedAt: timer.startedAt === null ? null : now };
+      }
+    }
+    return next;
+  });
+  byId("delete-item").disabled = false;
+  byId("save-item").disabled = false;
+  byId("editor").close();
+  const label = itemLabels[kind];
+  const hasSessions = removed.events?.length || removed.focusSessions?.length;
+  const message = hasSessions ? "Task and its sessions deleted." : `${label} deleted.`;
+  showToast(removed[key] ? message : `${label} was already removed.`, removed[key] ? () => restoreItems(removed) : null);
+});
+
+byId("clear-examples").addEventListener("click", async () => {
+  const removed = {};
+  await updateState((latest) => {
+    const updated = { ...latest };
+    for (const key of ["tasks", "events"]) {
+      removed[key] = latest[key].flatMap((item, index) => item.sample ? [{ item, index }] : []);
+      updated[key] = latest[key].filter((item) => !item.sample);
+    }
+    return updated;
+  });
+  showToast("Examples cleared.", () => restoreItems(removed));
+  byId(views[view].primaryAction).focus();
+});
+
+byId("undo-action").addEventListener("click", async () => {
+  if (!undoAction) return;
+  const undo = undoAction;
+  undoAction = null;
+  showToast(await undo() ? "Restored." : "Nothing to restore.");
+});
+byId("dismiss-toast").addEventListener("click", dismissToast);
+
+window.addEventListener("storage", (event) => {
+  if (event.key !== STORE_KEY && event.key !== null) return;
+  state = readState() ?? { version: 1, tasks: [], events: [] };
+  render();
+  refreshTaskTime();
+  if (editing) validateEditor();
+});
+
+function refreshClock() {
+  const date = dateKey(new Date());
+  if (today !== date) {
+    if (selectedDate === today) selectedDate = date;
+    today = date;
+    render();
+  }
+  refreshTaskTime();
+  tickPomodoro();
+}
+
+let finishingPomodoro = false;
+async function tickPomodoro() {
+  const timer = pomodoroFor();
+  if (timer.startedAt === null) return;
+  const now = Date.now();
+  if (pomodoroRemaining(timer, now) === 0) {
+    if (finishingPomodoro) return;
+    finishingPomodoro = true;
+    try {
+      await updateState((latest) => latest);
+      refreshTaskTime();
+    } finally {
+      finishingPomodoro = false;
+    }
+    return;
+  }
+  renderPomodoroCountdown(timer, now);
+  if (timer.phase === "focus" && timer.taskId && (view === "tasks" || editing?.kind === "task")) {
+    refreshTaskTime(now);
+  }
+}
+
+window.setInterval(refreshClock, 60_000);
+window.setInterval(tickPomodoro, 1_000);
+window.addEventListener("focus", refreshClock);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshClock();
+});
+showView();
+tickPomodoro();

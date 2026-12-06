@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f7fb">
+  <meta name="description" content="Daymark is a personal planner for to-dos, deadlines, and calendar events.">
+  <title>Daymark · Tasks</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#tasks" aria-label="Daymark home">
+        <span class="brand-mark" data-icon="brand"></span><span>Daymark</span>
+      </a>
+      <nav class="navigation" aria-label="Workspace">
+        <a class="nav-link" id="tasks-link" href="#tasks" aria-current="page">
+          <span data-icon="list"></span><span>Tasks</span><span class="nav-count" id="task-count" hidden></span>
+        </a>
+        <a class="nav-link" id="calendar-link" href="#calendar"><span data-icon="calendar"></span><span>Calendar</span></a>
+        <a class="nav-link" id="pomodoro-link" href="#pomodoro">
+          <span data-icon="clock"></span><span>Pomodoro</span><span class="nav-count" id="pomodoro-nav-time" aria-hidden="true" hidden></span>
+        </a>
+      </nav>
+      <div class="sidebar-bottom">
+        <button type="button" class="clear-examples" id="clear-examples" hidden><span data-icon="sparkles"></span>Clear examples</button>
+        <div class="storage-status"><span data-icon="device"></span><span id="storage-label">Saved on this device</span></div>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="topbar">
+        <span class="workspace-label"><span data-icon="workspace"></span>Personal workspace</span>
+        <time id="today-label"></time>
+      </header>
+      <main class="page">
+        <section id="tasks-view" aria-labelledby="tasks-title">
+          <div class="page-heading">
+            <h1 id="tasks-title" tabindex="-1">Tasks</h1>
+            <button type="button" class="button primary" id="new-task"><span data-icon="plus"></span>New task</button>
+          </div>
+          <div class="metrics" id="task-metrics" aria-label="Task summary"></div>
+          <div class="task-layout">
+            <section class="panel task-panel" aria-labelledby="task-list-title">
+              <div class="panel-header task-panel-header">
+                <h2 id="task-list-title">My tasks</h2>
+                <div class="segmented" id="task-filters" role="group" aria-label="Filter tasks">
+                  <button type="button" data-filter="all" aria-pressed="true">All</button>
+                  <button type="button" data-filter="open" aria-pressed="false">Open</button>
+                  <button type="button" data-filter="completed" aria-pressed="false">Completed</button>
+                </div>
+              </div>
+              <div id="task-list"></div>
+            </section>
+            <div class="task-aside">
+              <section class="panel upcoming-panel" aria-labelledby="upcoming-title">
+                <div class="panel-header">
+                  <h2 id="upcoming-title">Upcoming</h2>
+                  <a href="#calendar" class="text-link">View calendar</a>
+                </div>
+                <div id="upcoming-list"></div>
+              </section>
+              <section class="progress-panel" id="task-progress" aria-labelledby="progress-title"></section>
+            </div>
+          </div>
+        </section>
+
+        <section id="calendar-view" aria-labelledby="calendar-title" hidden>
+          <div class="page-heading">
+            <h1 id="calendar-title" tabindex="-1">Calendar</h1>
+            <div class="page-actions">
+              <button type="button" class="button secondary" id="schedule-task"><span data-icon="clock"></span>Schedule task</button>
+              <button type="button" class="button primary" id="new-event"><span data-icon="plus"></span>New event</button>
+            </div>
+          </div>
+          <div class="calendar-layout">
+            <section class="panel calendar-panel" aria-labelledby="month-title">
+              <div class="panel-header calendar-header">
+                <h2 id="month-title" aria-live="polite"></h2>
+                <div class="calendar-controls">
+                  <button type="button" class="button secondary" id="calendar-today">Today</button>
+                  <div class="calendar-stepper">
+                    <button type="button" class="icon-button" id="previous-month" aria-label="Previous month"><span data-icon="left"></span></button>
+                    <button type="button" class="icon-button" id="next-month" aria-label="Next month"><span data-icon="right"></span></button>
+                  </div>
+                </div>
+              </div>
+              <div class="calendar-weekdays" aria-hidden="true"><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span><span>Sun</span></div>
+              <div class="calendar-grid" id="calendar-grid" role="group" aria-label="Days of the month"></div>
+              <div class="calendar-legend">
+                <span><i class="legend-dot task-dot"></i>Task deadline</span>
+                <span><i class="legend-dot session-dot"></i>Task session</span>
+                <span><i class="legend-dot event-dot"></i>Event</span>
+              </div>
+            </section>
+            <section class="panel agenda-panel" aria-labelledby="agenda-title">
+              <div class="panel-header agenda-header">
+                <div><h2 id="agenda-title" aria-live="polite"></h2><p id="agenda-subtitle"></p></div>
+                <button type="button" class="icon-button agenda-add" id="agenda-add" aria-label="Add event for the selected day"><span data-icon="plus"></span></button>
+              </div>
+              <div id="day-agenda"></div>
+            </section>
+          </div>
+        </section>
+
+        <section id="pomodoro-view" aria-labelledby="pomodoro-title" hidden>
+          <div class="page-heading"><h1 id="pomodoro-title" tabindex="-1">Pomodoro</h1></div>
+          <div class="panel pomodoro-panel">
+            <div class="segmented pomodoro-modes" id="pomodoro-modes" role="group" aria-label="Timer mode">
+              <button type="button" data-phase="focus" aria-pressed="true">Focus</button>
+              <button type="button" data-phase="short" aria-pressed="false">Short break</button>
+              <button type="button" data-phase="long" aria-pressed="false">Long break</button>
+            </div>
+
+            <div class="pomodoro-clock" id="pomodoro-clock" data-phase="focus">
+              <div class="pomodoro-face">
+                <span class="pomodoro-digits" id="pomodoro-digits" role="timer" aria-label="Time remaining">25:00</span>
+                <span class="pomodoro-status" id="pomodoro-status" role="status">Ready</span>
+              </div>
+            </div>
+
+            <div class="pomodoro-controls">
+              <button type="button" class="button primary" id="pomodoro-action">Start</button>
+              <button type="button" class="button secondary" id="pomodoro-reset" disabled>Reset</button>
+            </div>
+
+            <div class="pomodoro-task-field">
+              <label class="field" for="pomodoro-task">Focus task
+                <select id="pomodoro-task" aria-describedby="pomodoro-task-hint">
+                  <option value="">No task selected</option>
+                </select>
+              </label>
+              <p class="field-hint" id="pomodoro-task-hint">Focus time counts toward the selected task.</p>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <dialog class="editor" id="editor" aria-labelledby="editor-title">
+    <form id="editor-form">
+      <div class="editor-header">
+        <h2 id="editor-title"></h2>
+        <button type="button" class="icon-button" id="close-editor" aria-label="Close"><span data-icon="close"></span></button>
+      </div>
+      <div class="editor-fields">
+        <label class="field" id="title-field" for="item-title">Title<input id="item-title" name="title" type="text" maxlength="160" required></label>
+        <label class="field" id="linked-task-field" for="linked-task" hidden>Task<select id="linked-task" name="taskId"></select></label>
+        <label class="field" for="item-date"><span id="date-label"></span><input id="item-date" name="date" type="date" min="0001-01-01" max="9999-12-31"></label>
+        <div class="time-fields" id="event-times" hidden>
+          <label class="field" for="start-time">Starts<input id="start-time" name="start" type="time"></label>
+          <label class="field" for="end-time">Ends<input id="end-time" name="end" type="time"></label>
+        </div>
+        <p class="field-hint" id="time-hint" hidden>Leave the times blank for an all-day event.</p>
+        <dl class="task-time task-time-detail" id="task-time-detail" aria-label="Task time" hidden></dl>
+      </div>
+      <div class="editor-footer">
+        <button type="button" class="button danger" id="delete-item" hidden><span data-icon="trash"></span>Delete</button>
+        <button type="button" class="button secondary" id="cancel-editor">Cancel</button>
+        <button type="submit" class="button primary" id="save-item">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" hidden>
+    <span class="toast-mark" data-icon="check"></span>
+    <span id="toast-message" role="status"></span>
+    <button type="button" id="undo-action" hidden>Undo</button>
+    <button type="button" class="icon-button" id="dismiss-toast" aria-label="Dismiss message"><span data-icon="close"></span></button>
+  </div>
+</body>
+</html>

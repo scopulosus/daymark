@@ -24,6 +24,7 @@ const icons = {
   list: '<rect x="3.5" y="3.5" width="17" height="17" rx="3.5"/><path d="m7 11.5 2.5 2.5 6-6"/>',
   calendar: '<rect x="3.5" y="5.5" width="17" height="15" rx="3"/><path d="M7.5 3.5v4m9-4v4M3.5 10h17"/>',
   repeat: '<path d="m17 3 4 4-4 4m4-4H7a3 3 0 0 0-3 3v1m3 10-4-4 4-4m-4 4h14a3 3 0 0 0 3-3v-1"/>',
+  bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-2 7-2 9h16c0-2-2-2-2-9m-8 12a2 2 0 0 0 4 0"/>',
   workspace: '<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9 4.5v15"/>',
   device: '<rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M8 20h8m-4-3.5V20"/>',
   sparkles: '<path d="M12 2.5 13.9 8l5.6 2-5.6 2-1.9 5.5-2-5.5-5.5-2L10 8zM19 14v6m-3-3h6M5 13v6m-3-3h6"/>',
@@ -94,6 +95,9 @@ let storageAvailable = true;
 let editing = null;
 let editorOpener = null;
 let undoAction = null;
+let habitReminderDate = "";
+const dismissedHabitReminders = new Set();
+let visibleHabitReminders = [];
 let cloud = null;
 let cloudAccount = null;
 let authReady = false;
@@ -382,7 +386,10 @@ function entryMeta(entry) {
   if (entry.kind === "session") return `Task session · ${eventTime(entry)}`;
   if (entry.kind === "event") return `Event · ${eventTime(entry)}`;
   if (entry.kind === "focus") return `Focus time · ${eventTime(entry)}`;
-  if (entry.kind === "habit") return `Habit · ${eventTime(entry)}${entry.done ? " · Done" : ""}`;
+  if (entry.kind === "habit") {
+    const label = entry.type === "action" ? "Habit reminder" : "Habit";
+    return `${label} · ${eventTime(entry)}${habitRepeatLabel(entry)}${entry.done ? " · Done" : ""}`;
+  }
   return entry.done ? "Completed task" : "Task deadline";
 }
 
@@ -409,12 +416,51 @@ function habitOccursOn(habit, date, weekday = fromKey(date).getDay()) {
   return habit.startDate <= date && date <= habit.endDate && habit.weekdays.includes(weekday);
 }
 
+function habitRepetitions(habit) {
+  return [{
+    id: habit.repetitionId ?? habit.id,
+    start: habit.start,
+    end: habit.type === "action" ? "" : habit.end,
+    completedDates: habit.completedDates ?? [],
+  }, ...(habit.additionalRepetitions ?? [])];
+}
+
+function withHabitRepetitions(habit, repetitions) {
+  const [first, ...additionalRepetitions] = repetitions;
+  // The first repetition uses the original habit fields for existing planners.
+  return {
+    ...habit,
+    repetitionId: first.id,
+    start: first.start,
+    end: first.end || first.start,
+    completedDates: first.completedDates,
+    additionalRepetitions,
+  };
+}
+
 function habitEntries(date, weekday = fromKey(date).getDay()) {
   return (state.habits ?? [])
     .filter((habit) => habitOccursOn(habit, date, weekday))
-    .map(({ id, title, start, end, completedDates }) => ({
-      id, title, start, end, date, kind: "habit", done: completedDates?.includes(date) ?? false,
-    }));
+    .flatMap((habit) => {
+      const repetitions = habitRepetitions(habit);
+      return repetitions.map((repetition, index) => ({
+        id: habit.id,
+        title: habit.title,
+        start: repetition.start,
+        end: repetition.end,
+        date,
+        kind: "habit",
+        type: habit.type ?? "activity",
+        repetitionId: repetition.id,
+        repetitionNumber: index + 1,
+        repetitionCount: repetitions.length,
+        done: repetition.completedDates.includes(date),
+      }));
+    });
+}
+
+function habitRepeatLabel(entry) {
+  return entry.repetitionCount > 1 ? ` · Repeat ${entry.repetitionNumber} of ${entry.repetitionCount}` : "";
 }
 
 function minuteOfDay(date) {
@@ -570,28 +616,41 @@ function renderUpcoming(entries) {
 }
 
 function habitCheckbox(entry, scope) {
-  const label = escapeHtml(`${entry.title} on ${dateFormat.full.format(fromKey(entry.date))}`);
-  const key = escapeHtml(`${scope}:habit-check:${entry.id}:${entry.date}`);
+  const label = escapeHtml(`${entry.title} · ${eventTime(entry)}${habitRepeatLabel(entry)} · ${dateFormat.full.format(fromKey(entry.date))}`);
+  const key = escapeHtml(`${scope}:habit-check:${entry.id}:${entry.repetitionId}:${entry.date}`);
   return `<label class="habit-toggle">
     <input type="checkbox" class="task-check" data-habit-check="${escapeHtml(entry.id)}" data-habit-date="${entry.date}"
-      data-focus-key="${key}" aria-label="${label}" ${entry.done ? "checked" : ""}>
+      data-repetition-id="${escapeHtml(entry.repetitionId)}" data-focus-key="${key}" aria-label="${label}" ${entry.done ? "checked" : ""}>
   </label>`;
 }
 
+function habitTime(repetition) {
+  const time = eventTime(repetition);
+  if (!repetition.end) return time;
+  const seconds = (minuteFromTime(repetition.end) - minuteFromTime(repetition.start)) * 60;
+  return `${time} · ${durationLabel(seconds)}`;
+}
+
 function habitRow(habit, showSchedule) {
-  const duration = durationLabel((minuteFromTime(habit.end) - minuteFromTime(habit.start)) * 60);
-  const times = escapeHtml(`${eventTime(habit)} · ${duration}`);
+  const action = habit.type === "action";
+  let times;
   let schedule = "";
   if (showSchedule) {
+    const repetitions = habitRepetitions(habit);
+    const timing = repetitions.length === 1 ? habitTime(repetitions[0])
+      : `${repetitions.length} ${action ? "reminders" : "time blocks"} per day`;
+    times = `${action ? "Short action" : "Prolonged activity"} · ${timing}`;
     const days = habit.weekdays.length === 7 ? "Daily" : habit.weekdays.map((day) => WEEKDAY_NAMES[day]).join(", ");
     const dates = dateFormat.shortYear.formatRange(fromKey(habit.startDate), fromKey(habit.endDate));
     schedule = `<span class="item-meta">${days} · ${dates}</span>`;
+  } else {
+    times = `${habitTime(habit)}${habitRepeatLabel(habit)}${habit.due ? " · Due" : ""}`;
   }
   return `<li class="habit-row ${habit.done ? "is-done" : ""}">
-    ${showSchedule ? `<span class="agenda-icon tone-habit">${icon("repeat")}</span>` : habitCheckbox(habit, "today")}
+    ${showSchedule ? `<span class="agenda-icon tone-habit">${icon(action ? "bell" : "repeat")}</span>` : habitCheckbox(habit, "today")}
     <span class="upcoming-details">
       <span class="item-title">${escapeHtml(habit.title)}</span>
-      <span class="item-meta">${times}</span>
+      <span class="item-meta">${escapeHtml(times)}</span>
       ${schedule}
     </span>
     <button type="button" class="icon-button edit-button"
@@ -600,14 +659,19 @@ function habitRow(habit, showSchedule) {
   </li>`;
 }
 
-function renderHabits() {
+function habitReminderDue(entry, minutes) {
+  return entry.type === "action" && !entry.done && minuteFromTime(entry.start) <= minutes;
+}
+
+function renderHabits(now = Date.now()) {
   const focusKey = document.activeElement?.dataset.focusKey;
+  const minutes = minuteOfDay(new Date(now));
   const scheduled = habitEntries(today).sort(compareEntries);
   const progress = byId("habit-progress");
   const summary = scheduled.length ? `${scheduled.filter((entry) => entry.done).length} of ${scheduled.length} done` : "";
   if (progress.textContent !== summary) progress.textContent = summary;
   byId("habit-today-list").innerHTML = scheduled.length
-    ? `<ul class="habit-rows">${scheduled.map((habit) => habitRow(habit, false)).join("")}</ul>`
+    ? `<ul class="habit-rows">${scheduled.map((habit) => habitRow({ ...habit, due: habitReminderDue(habit, minutes) }, false)).join("")}</ul>`
     : '<p class="empty">No habits scheduled today.</p>';
 
   const habits = [...(state.habits ?? [])].sort((a, b) =>
@@ -619,6 +683,34 @@ function renderHabits() {
     ? `<ul class="habit-rows">${habits.map((habit) => habitRow(habit, true)).join("")}</ul>`
     : '<p class="empty">No habits yet.</p>';
   restoreItemFocus(byId("habits-view"), focusKey);
+}
+
+function renderHabitReminders(now = Date.now()) {
+  const clock = new Date(now);
+  const date = dateKey(clock);
+  if (habitReminderDate !== date) {
+    habitReminderDate = date;
+    dismissedHabitReminders.clear();
+  }
+
+  const minutes = minuteOfDay(clock);
+  const account = cloudAccount?.uid ?? "";
+  visibleHabitReminders = habitEntries(date)
+    .filter((entry) => habitReminderDue(entry, minutes))
+    .map((entry) => ({ entry, key: JSON.stringify([account, entry.id, entry.repetitionId, entry.start]) }))
+    .filter(({ key }) => !dismissedHabitReminders.has(key));
+  const notice = byId("habit-reminder");
+  const text = byId("habit-reminder-message");
+  const count = visibleHabitReminders.length;
+  let message = "";
+  if (count === 1) {
+    const { entry } = visibleHabitReminders[0];
+    message = `${entry.title} · ${entry.start}`;
+  } else if (count) {
+    message = `${count} habit reminders due`;
+  }
+  if (text.textContent !== message) text.textContent = message;
+  notice.hidden = !count;
 }
 
 function weekStart(date) {
@@ -678,9 +770,11 @@ function renderMonth(dates, entriesByDate, month) {
 function itemEditorAttrs(entry, scope) {
   const kind = entry.kind === "focus" ? "task" : entry.kind;
   const id = entry.kind === "focus" ? entry.taskId : entry.id;
-  const occurrence = entry.kind === "habit" && entry.date ? `:${entry.date}` : "";
+  const repetition = entry.kind === "habit" && entry.repetitionId;
+  const occurrence = repetition ? `:${repetition}:${entry.date}` : "";
   const key = escapeHtml(`${scope}:${entry.kind}:${entry.id}${occurrence}`);
-  return `data-edit="${kind}" data-id="${escapeHtml(id)}" data-focus-key="${key}"`;
+  const repeatAttr = repetition ? ` data-repetition-id="${escapeHtml(repetition)}"` : "";
+  return `data-edit="${kind}" data-id="${escapeHtml(id)}" data-focus-key="${key}"${repeatAttr}`;
 }
 
 function restoreItemFocus(container, key) {
@@ -718,7 +812,8 @@ function timelineBlock(slot, elapsedThrough) {
   const label = escapeHtml(`${entry.title}, ${entryMeta(entry)}`);
   const compact = bottom - start < 13;
   const text = entry.end ? entry.title : `${entry.start} ${entry.title}`;
-  return `<button type="button" class="timeline-block ${entry.kind} ${compact ? "compact" : ""} ${entry.done ? "completed" : ""}"
+  const action = entry.kind === "habit" && entry.type === "action";
+  return `<button type="button" class="timeline-block ${entry.kind} ${action ? "action" : ""} ${compact ? "compact" : ""} ${entry.done ? "completed" : ""}"
     ${itemEditorAttrs(entry, "timeline")}
     title="${label}" aria-label="${label}"
     style="--top:${start / MINUTES_PER_DAY * 100}%;--height:${(bottom - start) / MINUTES_PER_DAY * 100}%;--left:${lane * width}%;--width:${width}%;--elapsed:${elapsed / (bottom - start) * 100}%">
@@ -1018,6 +1113,7 @@ function render() {
   byId("task-count").textContent = state.tasks.filter((task) => !task.done).length;
   byId("task-count").hidden = byId("task-count").textContent === "0";
   renderSyncStatus();
+  renderHabitReminders();
 
   const timer = pomodoroFor();
   renderPomodoroCountdown(timer);
@@ -1115,17 +1211,20 @@ function openEditor(kind, id, opener) {
   endDate.disabled = !isHabit;
   endDate.required = isHabit;
   endDate.value = item?.endDate ?? "";
-  const repeat = byId("habit-repeat");
-  repeat.hidden = repeat.disabled = !isHabit;
-  if (isHabit && item) {
-    for (const input of habitDayInputs) input.checked = item.weekdays.includes(Number(input.value));
+  for (const field of ["habit-repeat", "habit-type", "habit-times"]) {
+    const group = byId(field);
+    group.hidden = group.disabled = !isHabit;
   }
-  byId("event-times").hidden = !timed;
+  if (isHabit) prepareHabitEditor(item);
+  const eventTimes = timed && !isHabit;
+  byId("event-times").hidden = !eventTimes;
   byId("time-hint").hidden = kind !== "event";
-  byId("start-time").value = item?.start ?? "";
-  byId("start-time").required = isSession || isHabit;
-  byId("end-time").value = item?.end ?? "";
-  byId("end-time").required = isSession || isHabit;
+  for (const [time, field] of [["start", "start-time"], ["end", "end-time"]]) {
+    const input = byId(field);
+    input.value = eventTimes ? item?.[time] ?? "" : "";
+    input.disabled = !eventTimes;
+    input.required = isSession;
+  }
   const timeDetail = byId("task-time-detail");
   timeDetail.hidden = kind !== "task" || !item;
   if (!timeDetail.hidden) {
@@ -1139,7 +1238,69 @@ function openEditor(kind, id, opener) {
   byId("save-item").textContent = item ? "Save changes" : isSession ? "Schedule session" : `Add ${kind}`;
   validateEditor();
   byId("editor").showModal();
-  (isSession ? taskSelect : title).focus();
+  const repetitionId = opener?.dataset.repetitionId;
+  const repetitionStart = isHabit && repetitionId
+    ? byId("habit-time-rows").querySelector(`[data-repetition-id="${CSS.escape(repetitionId)}"] [data-habit-start]`)
+    : null;
+  (repetitionStart ?? (isSession ? taskSelect : title)).focus();
+}
+
+function selectedHabitType() {
+  return byId("habit-action").checked ? "action" : "activity";
+}
+
+function habitTimeRow({ id, start = "", end = "" }) {
+  return `<div class="habit-time-row" data-repetition-id="${escapeHtml(id)}">
+    <label class="field"><span data-habit-start-label>Starts</span><input type="time" data-habit-start value="${escapeHtml(start)}" required></label>
+    <label class="field"><span>Ends</span><input type="time" data-habit-end value="${escapeHtml(end)}"></label>
+    <button type="button" class="icon-button" data-remove-repetition aria-label="Remove repetition">${icon("close")}</button>
+  </div>`;
+}
+
+function prepareHabitEditor(habit) {
+  const action = habit?.type === "action";
+  byId("habit-action").checked = action;
+  byId("habit-activity").checked = !action;
+  if (habit) {
+    for (const input of habitDayInputs) input.checked = habit.weekdays.includes(Number(input.value));
+  }
+  const repetitions = habit ? habitRepetitions(habit) : [{ id: makeId() }];
+  byId("habit-time-rows").innerHTML = repetitions.map(habitTimeRow).join("");
+  refreshHabitTimeFields();
+}
+
+function refreshHabitTimeFields() {
+  const type = selectedHabitType();
+  const action = type === "action";
+  const list = byId("habit-time-rows");
+  const rows = [...list.children];
+  list.dataset.type = type;
+  byId("habit-times-title").textContent = action ? "Reminders" : "Time blocks";
+  byId("habit-add-time-label").textContent = action ? "Add reminder" : "Add time block";
+  byId("habit-reminder-hint").hidden = !action;
+  byId("habit-repetition-count").textContent = `${rows.length} ${rows.length === 1 ? "repetition" : "repetitions"} per day`;
+  rows.forEach((row, index) => {
+    const number = index + 1;
+    const start = row.querySelector("[data-habit-start]");
+    const end = row.querySelector("[data-habit-end]");
+    row.querySelector("[data-habit-start-label]").textContent = action ? "Time" : "Starts";
+    start.setAttribute("aria-label", `${action ? "Reminder" : "Start"} time for repetition ${number}`);
+    end.setAttribute("aria-label", `End time for repetition ${number}`);
+    end.disabled = action;
+    end.required = !action;
+    end.closest("label").hidden = action;
+    const remove = row.querySelector("[data-remove-repetition]");
+    remove.disabled = rows.length === 1;
+    remove.setAttribute("aria-label", `Remove repetition ${number}`);
+  });
+}
+
+function readHabitTimes() {
+  return [...byId("habit-time-rows").children].map((row) => ({
+    id: row.dataset.repetitionId,
+    start: row.querySelector("[data-habit-start]").value,
+    end: row.querySelector("[data-habit-end]:enabled")?.value ?? "",
+  })).sort((a, b) => a.start.localeCompare(b.start));
 }
 
 function selectedHabitDays() {
@@ -1164,6 +1325,13 @@ function validateHabitSchedule(startDate) {
   const error = byId("habit-repeat-error");
   if (error.textContent !== message) error.textContent = message;
   error.hidden = !message;
+
+  for (const row of byId("habit-time-rows").children) {
+    const start = row.querySelector("[data-habit-start]");
+    const endTime = row.querySelector("[data-habit-end]");
+    const invalidTime = !endTime.disabled && endTime.value && start.value && minuteFromTime(endTime.value) <= minuteFromTime(start.value);
+    endTime.setCustomValidity(invalidTime ? "Choose an end time after the start time." : "");
+  }
 }
 
 function validateEditor() {
@@ -1178,7 +1346,7 @@ function validateEditor() {
   const end = byId("end-time");
   const invalidStart = kind === "session" && date && start.value && !Number.isFinite(sessionTimestamp(date, start.value));
   const unavailableEnd = kind === "session" && date && end.value && !Number.isFinite(sessionTimestamp(date, end.value));
-  const invalidEnd = kind !== "task" && end.value && (!start.value || end.value <= start.value);
+  const invalidEnd = !end.disabled && end.value && (!start.value || end.value <= start.value);
   start.setCustomValidity(invalidStart ? "That time does not exist on this date." : "");
   end.setCustomValidity(invalidEnd ? "Choose an end time after the start time." : "");
   if (unavailableEnd) end.setCustomValidity("That time does not exist on this date.");
@@ -1314,19 +1482,25 @@ byId("task-list").addEventListener("change", async (event) => {
 });
 
 document.addEventListener("change", (event) => {
-  const { habitCheck: id, habitDate: date } = event.target.dataset;
+  const { habitCheck: id, habitDate: date, repetitionId } = event.target.dataset;
   if (!id) return;
   const done = event.target.checked;
   return updateState((latest) => {
     const habits = latest.habits ?? [];
     const habit = habits.find((record) => record.id === id);
     if (!habit || !habitOccursOn(habit, date)) return latest;
-    const completed = habit.completedDates ?? [];
+    const repetitions = habitRepetitions(habit);
+    const repetition = repetitions.find((entry) => entry.id === repetitionId);
+    if (!repetition) return latest;
+    const completed = repetition.completedDates;
     if (completed.includes(date) === done) return latest;
     const completedDates = done ? [...completed, date] : completed.filter((day) => day !== date);
+    const updated = withHabitRepetitions(habit, repetitions.map((entry) =>
+      entry.id === repetitionId ? { ...entry, completedDates } : entry
+    ));
     return {
       ...latest,
-      habits: habits.map((record) => record.id === id ? { ...habit, completedDates } : record),
+      habits: habits.map((record) => record.id === id ? updated : record),
     };
   });
 });
@@ -1365,6 +1539,34 @@ byId("calendar-timeline").addEventListener("click", (event) => {
   if (showAgenda) byId("agenda-title").focus();
 });
 
+byId("habit-type").addEventListener("change", () => {
+  refreshHabitTimeFields();
+  validateEditor();
+});
+byId("habit-add-time").addEventListener("click", () => {
+  const list = byId("habit-time-rows");
+  list.insertAdjacentHTML("beforeend", habitTimeRow({ id: makeId() }));
+  refreshHabitTimeFields();
+  list.lastElementChild.querySelector("[data-habit-start]").focus();
+});
+byId("habit-time-rows").addEventListener("click", (event) => {
+  const remove = event.target.closest("[data-remove-repetition]");
+  if (!remove || remove.disabled) return;
+  const row = remove.closest(".habit-time-row");
+  const next = row.nextElementSibling ?? row.previousElementSibling;
+  row.remove();
+  refreshHabitTimeFields();
+  validateEditor();
+  next?.querySelector("[data-habit-start]").focus();
+});
+byId("dismiss-habit-reminder").addEventListener("click", () => {
+  for (const { key } of visibleHabitReminders) dismissedHabitReminders.add(key);
+  renderHabitReminders();
+});
+byId("view-habit-reminders").addEventListener("click", () => {
+  if (view === "habits") byId("habits-title").focus();
+});
+
 byId("editor-form").addEventListener("input", validateEditor);
 byId("editor-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1376,15 +1578,17 @@ byId("editor-form").addEventListener("submit", async (event) => {
   const { kind, id } = activeEditor;
   const key = collectionKey(kind);
   const date = byId("item-date").value;
+  const repetitions = kind === "habit" ? readHabitTimes() : null;
   const item = {
     id: activeEditor.draftId,
     ...(kind === "habit" ? {
       startDate: date,
       endDate: byId("habit-end-date").value,
       weekdays: selectedHabitDays(),
+      type: selectedHabitType(),
     } : { date }),
     ...(kind === "session" ? { taskId: byId("linked-task").value } : { title: byId("item-title").value.trim() }),
-    ...(kind !== "task" && { start: byId("start-time").value, end: byId("end-time").value }),
+    ...((kind === "session" || kind === "event") && { start: byId("start-time").value, end: byId("end-time").value }),
   };
   byId("save-item").disabled = true;
   byId("delete-item").disabled = true;
@@ -1400,7 +1604,13 @@ byId("editor-form").addEventListener("submit", async (event) => {
     }
     let updated = item;
     if (kind === "task") updated = { ...item, done: existing?.done ?? false };
-    if (kind === "habit") updated = { ...item, completedDates: existing?.completedDates ?? [] };
+    if (kind === "habit") {
+      const previous = existing ? habitRepetitions(existing) : [];
+      const completions = new Map(previous.map((entry) => [entry.id, entry.completedDates]));
+      updated = withHabitRepetitions(item, repetitions.map((entry) => ({
+        ...entry, completedDates: completions.get(entry.id) ?? [],
+      })));
+    }
     details.saved = true;
     const next = {
       ...latest,
@@ -1545,10 +1755,15 @@ function refreshClock() {
     if (selectedDate === today) selectedDate = date;
     today = date;
     render();
-  } else if (view === "calendar" && !editing) {
-    const timer = pomodoroFor();
-    const recordingFocus = timer.phase === "focus" && timer.taskId && timer.startedAt !== null;
-    if (calendarMode !== "month" || recordingFocus) renderCalendar(now);
+  } else {
+    renderHabitReminders(now);
+    const editorOpen = byId("editor").open;
+    if (view === "habits" && !editorOpen) renderHabits(now);
+    if (view === "calendar" && !editorOpen) {
+      const timer = pomodoroFor();
+      const recordingFocus = timer.phase === "focus" && timer.taskId && timer.startedAt !== null;
+      if (calendarMode !== "month" || recordingFocus) renderCalendar(now);
+    }
   }
   refreshTaskTime(now);
   tickPomodoro();
@@ -1578,7 +1793,14 @@ async function tickPomodoro() {
   }
 }
 
-window.setInterval(refreshClock, 60_000);
+function scheduleClockRefresh() {
+  window.setTimeout(() => {
+    refreshClock();
+    scheduleClockRefresh();
+  }, 60_000 - Date.now() % 60_000);
+}
+
+scheduleClockRefresh();
 window.setInterval(tickPomodoro, 1_000);
 window.addEventListener("focus", refreshClock);
 document.addEventListener("visibilitychange", () => {

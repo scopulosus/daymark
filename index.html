@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#f7f7fb">
   <meta name="description" content="Daymark is a personal planner for tasks, habits, and calendar events.">
   <title>Daymark · Tasks</title>
-  <link rel="stylesheet" href="styles.css?v=4">
+  <link rel="stylesheet" href="styles.css?v=5">
   <script src="firebase-config.js?v=2" defer></script>
-  <script src="app.js?v=4" defer></script>
+  <script src="app.js?v=5" defer></script>
 </head>
 <body>
   <div class="shell">
@@ -191,6 +191,13 @@
       <div class="editor-fields">
         <label class="field" id="title-field" for="item-title">Title<input id="item-title" name="title" type="text" maxlength="160" required></label>
         <label class="field" id="linked-task-field" for="linked-task" hidden>Task<select id="linked-task" name="taskId"></select></label>
+        <fieldset class="habit-fieldset" id="habit-type" hidden disabled>
+          <legend>Habit type</legend>
+          <div class="habit-types">
+            <label><input type="radio" id="habit-action" name="habitType" value="action"><span>Short action</span></label>
+            <label><input type="radio" id="habit-activity" name="habitType" value="activity" checked><span>Prolonged activity</span></label>
+          </div>
+        </fieldset>
         <div id="editor-dates">
           <label class="field" for="item-date"><span id="date-label"></span><input id="item-date" name="date" type="date" min="0001-01-01" max="9999-12-31"></label>
           <label class="field" id="habit-end-field" for="habit-end-date" hidden>End date<input id="habit-end-date" name="endDate" type="date" min="0001-01-01" max="9999-12-31" disabled></label>
@@ -199,7 +206,7 @@
           <label class="field" for="start-time">Starts<input id="start-time" name="start" type="time"></label>
           <label class="field" for="end-time">Ends<input id="end-time" name="end" type="time"></label>
         </div>
-        <fieldset class="habit-repeat" id="habit-repeat" aria-describedby="habit-repeat-error" hidden disabled>
+        <fieldset class="habit-fieldset" id="habit-repeat" aria-describedby="habit-repeat-error" hidden disabled>
           <legend>Repeat on</legend>
           <div class="habit-days">
             <label><input type="checkbox" value="1" aria-label="Monday" checked><span>Mon</span></label>
@@ -211,6 +218,15 @@
             <label><input type="checkbox" value="0" aria-label="Sunday" checked><span>Sun</span></label>
           </div>
           <p class="editor-error" id="habit-repeat-error" role="alert" hidden></p>
+        </fieldset>
+        <fieldset class="habit-fieldset" id="habit-times" hidden disabled>
+          <legend id="habit-times-title">Time blocks</legend>
+          <div class="habit-time-rows" id="habit-time-rows"></div>
+          <div class="habit-time-actions">
+            <button type="button" class="button secondary" id="habit-add-time"><span data-icon="plus"></span><span id="habit-add-time-label">Add time block</span></button>
+            <span class="item-meta" id="habit-repetition-count" role="status"></span>
+          </div>
+          <p class="field-hint" id="habit-reminder-hint" hidden>Alerts appear while Daymark is open.</p>
         </fieldset>
         <p class="field-hint" id="time-hint" hidden>Leave the times blank for an all-day event.</p>
         <dl class="task-time task-time-detail" id="task-time-detail" aria-label="Task time" hidden></dl>
@@ -224,11 +240,19 @@
     </form>
   </dialog>
 
-  <div class="toast" id="toast" hidden>
-    <span class="toast-mark" data-icon="check"></span>
-    <span id="toast-message" role="status"></span>
-    <button type="button" id="undo-action" hidden>Undo</button>
-    <button type="button" class="icon-button" id="dismiss-toast" aria-label="Dismiss message"><span data-icon="close"></span></button>
+  <div class="notices">
+    <div class="toast habit-reminder" id="habit-reminder" hidden>
+      <span class="toast-mark" data-icon="bell"></span>
+      <span id="habit-reminder-message" role="status"></span>
+      <a class="notice-link" href="#habits" id="view-habit-reminders">View habits</a>
+      <button type="button" class="icon-button" id="dismiss-habit-reminder" aria-label="Dismiss habit reminders"><span data-icon="close"></span></button>
+    </div>
+    <div class="toast" id="toast" hidden>
+      <span class="toast-mark" data-icon="check"></span>
+      <span id="toast-message" role="status"></span>
+      <button type="button" id="undo-action" hidden>Undo</button>
+      <button type="button" class="icon-button" id="dismiss-toast" aria-label="Dismiss message"><span data-icon="close"></span></button>
+    </div>
   </div>
 </body>
 </html>

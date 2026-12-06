@@ -7,8 +7,8 @@
   <meta name="description" content="Daymark is a personal planner for to-dos, deadlines, and calendar events.">
   <title>Daymark · Tasks</title>
   <link rel="stylesheet" href="styles.css">
-  <script src="firebase-config.js" defer></script>
-  <script src="app.js" defer></script>
+  <script src="firebase-config.js?v=2" defer></script>
+  <script src="app.js?v=2" defer></script>
 </head>
 <body>
   <div class="shell">
@@ -36,8 +36,8 @@
         <span class="workspace-label"><span data-icon="workspace"></span>Personal workspace</span>
         <div class="topbar-actions">
           <time id="today-label"></time>
-          <div class="sync-controls" id="sync-controls" hidden>
-            <span class="sync-status" id="sync-status" role="status"></span>
+          <div class="sync-controls" id="sync-controls">
+            <span class="sync-status" id="sync-status" role="status">Connecting to sync…</span>
             <button type="button" class="button secondary" id="sync-account" disabled>Sign in with Google</button>
           </div>
         </div>

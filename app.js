@@ -161,8 +161,8 @@ function acceptCloudPlanner(account, snapshot) {
 }
 
 function showSaveError(message) {
-  if (byId("editor").open) {
-    const error = byId("editor-error");
+  const error = byId("editor-error");
+  if (byId("editor").open && error) {
     error.textContent = message;
     error.hidden = false;
   } else if (undoAction) {
@@ -170,6 +170,11 @@ function showSaveError(message) {
   } else {
     showToast(message);
   }
+}
+
+function clearEditorError() {
+  const error = byId("editor-error");
+  if (error) error.hidden = true;
 }
 
 async function updateCloudState(account, change, quiet) {
@@ -594,9 +599,11 @@ function renderPomodoro(timer) {
 function renderSyncStatus() {
   const status = byId("sync-status");
   const button = byId("sync-account");
+  if (!status || !button) return;
   let label = authMessage;
-  if (!label && window.DAYMARK_FIREBASE_CONFIG) {
-    if (!authReady) label = "Connecting to sync…";
+  if (!label) {
+    if (!window.DAYMARK_FIREBASE_CONFIG) label = "Sync unavailable";
+    else if (!authReady) label = "Connecting to sync…";
     else if (authBusy) label = cloudAccount ? "Signing out…" : "Signing in…";
     else if (cloudAccount?.failed) label = "Sync unavailable";
     else if (cloudAccount && navigator.onLine === false) label = "Offline";
@@ -652,11 +659,12 @@ function switchCloudAccount(user) {
 
 async function startCloudSync() {
   const config = window.DAYMARK_FIREBASE_CONFIG;
-  if (!config) return;
-  byId("sync-controls").hidden = false;
+  const controls = byId("sync-controls");
+  if (!config || !controls) return;
+  controls.hidden = false;
   renderSyncStatus();
   try {
-    const { connectCloud } = await import("./cloud-sync.mjs");
+    const { connectCloud } = await import("./cloud-sync.mjs?v=2");
     cloud = connectCloud(config, emptyPlanner);
     cloud.onAccount(switchCloudAccount, () => {
       authMessage = "Sync unavailable";
@@ -748,7 +756,7 @@ function openEditor(kind, id, opener) {
   const title = byId("item-title");
   const taskSelect = byId("linked-task");
   byId("editor-form").reset();
-  byId("editor-error").hidden = true;
+  clearEditorError();
   byId("save-item").disabled = false;
   byId("delete-item").disabled = false;
   byId("editor-title").textContent = isSession && !item ? "Schedule task" : `${item ? "Edit" : "New"} ${kind}`;
@@ -844,7 +852,7 @@ for (const element of document.querySelectorAll("[data-icon]")) {
 window.addEventListener("hashchange", () => showView(true));
 window.addEventListener("online", renderSyncStatus);
 window.addEventListener("offline", renderSyncStatus);
-byId("sync-account").addEventListener("click", async () => {
+byId("sync-account")?.addEventListener("click", async () => {
   if (!authReady || authBusy) return;
   authBusy = true;
   authMessage = "";
@@ -971,7 +979,7 @@ byId("editor-form").addEventListener("submit", async (event) => {
   };
   byId("save-item").disabled = true;
   byId("delete-item").disabled = true;
-  byId("editor-error").hidden = true;
+  clearEditorError();
   const result = await updateState((latest, now, details) => {
     const existing = latest[key].find((record) => record.id === item.id);
     if (id && !existing) return latest;
@@ -1035,7 +1043,7 @@ byId("delete-item").addEventListener("click", async () => {
   const key = collectionKey(kind);
   byId("delete-item").disabled = true;
   byId("save-item").disabled = true;
-  byId("editor-error").hidden = true;
+  clearEditorError();
   const result = await updateState((latest, now, details) => {
     const index = latest[key].findIndex((item) => item.id === id);
     if (index < 0) return latest;

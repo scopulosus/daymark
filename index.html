@@ -6,9 +6,9 @@
   <meta name="theme-color" content="#f7f7fb">
   <meta name="description" content="Daymark is a personal planner for tasks, habits, and calendar events.">
   <title>Daymark · Tasks</title>
-  <link rel="stylesheet" href="styles.css?v=5">
+  <link rel="stylesheet" href="styles.css?v=6">
   <script src="firebase-config.js?v=2" defer></script>
-  <script src="app.js?v=5" defer></script>
+  <script src="app.js?v=6" defer></script>
 </head>
 <body>
   <div class="shell">
@@ -51,9 +51,19 @@
           </div>
           <div class="metrics" id="task-metrics" aria-label="Task summary"></div>
           <div class="task-layout">
+            <section class="panel organization-panel" aria-labelledby="organization-title">
+              <div class="panel-header">
+                <h2 id="organization-title">Areas &amp; projects</h2>
+                <div class="organization-controls">
+                  <button type="button" class="button secondary" id="new-area"><span data-icon="plus"></span>New area</button>
+                  <button type="button" class="icon-button organization-toggle" id="organization-toggle" aria-label="Areas and projects" aria-expanded="false" aria-controls="task-organization"><span data-icon="right"></span></button>
+                </div>
+              </div>
+              <div class="organization-list" id="task-organization"></div>
+            </section>
             <section class="panel task-panel" aria-labelledby="task-list-title">
               <div class="panel-header task-panel-header">
-                <h2 id="task-list-title">My tasks</h2>
+                <h2 id="task-list-title" tabindex="-1">My tasks</h2>
                 <div class="segmented" id="task-filters" role="group" aria-label="Filter tasks">
                   <button type="button" data-filter="all" aria-pressed="true">All</button>
                   <button type="button" data-filter="open" aria-pressed="false">Open</button>
@@ -191,6 +201,8 @@
       <div class="editor-fields">
         <label class="field" id="title-field" for="item-title">Title<input id="item-title" name="title" type="text" maxlength="160" required></label>
         <label class="field" id="linked-task-field" for="linked-task" hidden>Task<select id="linked-task" name="taskId"></select></label>
+        <label class="field" id="task-project-field" for="task-project" hidden>Project<select id="task-project" name="projectId" disabled></select></label>
+        <label class="field" id="project-area-field" for="project-area" hidden>Area<select id="project-area" name="areaId" disabled></select></label>
         <fieldset class="habit-fieldset" id="habit-type" hidden disabled>
           <legend>Habit type</legend>
           <div class="habit-types">
@@ -230,10 +242,11 @@
         </fieldset>
         <p class="field-hint" id="time-hint" hidden>Leave the times blank for an all-day event.</p>
         <dl class="task-time task-time-detail" id="task-time-detail" aria-label="Task time" hidden></dl>
+        <p class="field-hint" id="organization-delete-hint" hidden></p>
         <p class="editor-error" id="editor-error" role="alert" hidden></p>
       </div>
       <div class="editor-footer">
-        <button type="button" class="button danger" id="delete-item" hidden><span data-icon="trash"></span><span id="delete-label">Delete</span></button>
+        <button type="button" class="button danger" id="delete-item" aria-describedby="organization-delete-hint" hidden><span data-icon="trash"></span><span id="delete-label">Delete</span></button>
         <button type="button" class="button secondary" id="cancel-editor">Cancel</button>
         <button type="submit" class="button primary" id="save-item">Save</button>
       </div>

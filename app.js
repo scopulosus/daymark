@@ -3,6 +3,7 @@
 const STORE_KEY = "daymark.planner.v1";
 const MINUTES_PER_DAY = 24 * 60;
 const WEEKDAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const NEAR_DEADLINE_LABELS = ["Tomorrow", "Overmorrow"];
 const POMODORO_DURATIONS = { focus: 25 * 60_000, short: 5 * 60_000, long: 15 * 60_000 };
 const DEFAULT_POMODORO = {
   phase: "focus",
@@ -26,6 +27,8 @@ const icons = {
   repeat: '<path d="m17 3 4 4-4 4m4-4H7a3 3 0 0 0-3 3v1m3 10-4-4 4-4m-4 4h14a3 3 0 0 0 3-3v-1"/>',
   bell: '<path d="M18 8a6 6 0 0 0-12 0c0 7-2 7-2 9h16c0-2-2-2-2-9m-8 12a2 2 0 0 0 4 0"/>',
   workspace: '<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9 4.5v15"/>',
+  folder: '<path d="M3.5 7a2 2 0 0 1 2-2h4l2 2H18.5a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
+  inbox: '<path d="M4 12 6.5 6h11l2.5 6v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM4 12h5l1.5 2h3l1.5-2h5"/>',
   device: '<rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M8 20h8m-4-3.5V20"/>',
   sparkles: '<path d="M12 2.5 13.9 8l5.6 2-5.6 2-1.9 5.5-2-5.5-5.5-2L10 8zM19 14v6m-3-3h6M5 13v6m-3-3h6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -90,6 +93,7 @@ let today = dateKey(new Date());
 let selectedDate = today;
 let calendarMode = "month";
 let taskFilter = "all";
+let taskScope = { kind: "all", id: "" };
 let view = "tasks";
 let storageAvailable = true;
 let editing = null;
@@ -106,7 +110,7 @@ let authMessage = "";
 let plannerGeneration = 0;
 
 function emptyPlanner() {
-  return { version: 1, tasks: [], events: [], habits: [] };
+  return { version: 1, tasks: [], events: [], habits: [], areas: [], projects: [] };
 }
 
 function exampleState() {
@@ -295,8 +299,11 @@ function resetPomodoro(planner, now, phase) {
 
 function dueLabel(key) {
   if (key === today) return "Today";
+  const current = fromKey(today);
+  const soon = NEAR_DEADLINE_LABELS.find((_, index) => key === dateKey(addDays(current, index + 1)));
+  if (soon) return soon;
   const date = fromKey(key);
-  const format = date.getFullYear() === fromKey(today).getFullYear() ? "short" : "shortYear";
+  const format = date.getFullYear() === current.getFullYear() ? "short" : "shortYear";
   return dateFormat[format].format(date);
 }
 
@@ -524,11 +531,11 @@ function calendarFocusEntries(first, last, now) {
   return entries;
 }
 
-function renderMetrics() {
-  const open = state.tasks.filter((task) => !task.done);
-  const completed = state.tasks.length - open.length;
+function renderMetrics(tasks) {
+  const open = tasks.filter((task) => !task.done);
+  const completed = tasks.length - open.length;
   const dueToday = open.filter((task) => task.date === today).length;
-  const percent = state.tasks.length ? Math.round(completed * 100 / state.tasks.length) : 0;
+  const percent = tasks.length ? Math.round(completed * 100 / tasks.length) : 0;
 
   byId("task-metrics").innerHTML = [
     { title: "Open tasks", value: open.length, icon: "list", tone: "violet" },
@@ -541,7 +548,7 @@ function renderMetrics() {
     </div>`).join("");
 
   byId("task-progress").innerHTML = `
-    <div><h2 id="progress-title">Task progress</h2><p>${completed} of ${state.tasks.length} tasks completed</p></div>
+    <div><h2 id="progress-title">Task progress</h2><p>${completed} of ${tasks.length} tasks completed</p></div>
     <div class="progress-ring" style="--progress: ${percent}%" aria-hidden="true"><span>${percent}%</span></div>`;
 }
 
@@ -552,40 +559,130 @@ function taskGroupIndex(task) {
   return task.date === today ? 1 : 2;
 }
 
-function taskRow(task, time) {
+function tasksInScope() {
+  if (taskScope.kind === "all") return state.tasks;
+  if (taskScope.kind === "project") return state.tasks.filter((task) => task.projectId === taskScope.id);
+  const projects = state.projects ?? [];
+  if (taskScope.kind === "unassigned") {
+    const projectIds = new Set(projects.map((project) => project.id));
+    return state.tasks.filter((task) => !projectIds.has(task.projectId));
+  }
+  const projectIds = new Set(projects.filter((project) => project.areaId === taskScope.id).map((project) => project.id));
+  return state.tasks.filter((task) => projectIds.has(task.projectId));
+}
+
+function organizationScope(kind, id, title, count, symbol) {
+  const active = taskScope.kind === kind && taskScope.id === id;
+  const name = escapeHtml(title);
+  const taskCount = count === 1 ? "open task" : "open tasks";
+  return `<button type="button" class="organization-scope" data-task-scope="${kind}" data-scope-id="${escapeHtml(id)}"
+    data-focus-key="${escapeHtml(`scope:${kind}:${id}`)}" aria-pressed="${active}" title="${name}" aria-label="${name}, ${count} ${taskCount}">
+    ${icon(symbol)}<span class="organization-name">${name}</span><span class="organization-count" aria-hidden="true">${count}</span>
+  </button>`;
+}
+
+function organizationEdit(kind, item) {
+  return `<button type="button" class="icon-button edit-button" ${itemEditorAttrs({ ...item, kind }, "organization")}
+    aria-label="Edit ${kind} ${escapeHtml(item.title)}">${icon("edit")}</button>`;
+}
+
+function renderOrganization() {
+  const areas = [...(state.areas ?? [])].sort((a, b) => a.title.localeCompare(b.title));
+  const projects = [...(state.projects ?? [])].sort((a, b) => a.title.localeCompare(b.title));
+  const areaIds = new Set(areas.map((area) => area.id));
+  const projectIds = new Set(projects.map((project) => project.id));
+  const open = state.tasks.filter((task) => !task.done);
+  const counts = new Map();
+  for (const task of open) {
+    const key = projectIds.has(task.projectId) ? task.projectId : "";
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const projectRows = (items) => items.map((project) => `<div class="organization-line">
+      ${organizationScope("project", project.id, project.title, counts.get(project.id) ?? 0, "folder")}
+      ${organizationEdit("project", project)}
+    </div>`).join("");
+  const groups = areas.map((area) => {
+    const children = projects.filter((project) => project.areaId === area.id);
+    const count = children.reduce((total, project) => total + (counts.get(project.id) ?? 0), 0);
+    const areaId = escapeHtml(area.id);
+    const addProject = `data-new-project="${areaId}" data-focus-key="new-project:${areaId}"`;
+    return `<div class="organization-group" role="group" aria-label="${escapeHtml(area.title)}">
+      <div class="organization-line area">
+        ${organizationScope("area", area.id, area.title, count, "workspace")}
+        ${children.length ? `<button type="button" class="icon-button" ${addProject} aria-label="New project in ${escapeHtml(area.title)}" title="New project">${icon("plus")}</button>` : "<span></span>"}
+        ${organizationEdit("area", area)}
+      </div>
+      <div class="organization-projects">
+        ${children.length ? projectRows(children) : `<button type="button" class="organization-scope organization-add" ${addProject}>${icon("plus")}New project</button>`}
+      </div>
+    </div>`;
+  }).join("");
+  const unfiled = projects.filter((project) => !areaIds.has(project.areaId));
+  byId("task-organization").innerHTML = `
+    ${organizationScope("all", "", "All tasks", open.length, "list")}
+    ${organizationScope("unassigned", "", "Unassigned", counts.get("") ?? 0, "inbox")}
+    <div class="organization-areas">
+      ${groups || '<p class="organization-empty">No areas yet.</p>'}
+      ${unfiled.length ? `<div class="organization-group" role="group" aria-label="Projects without an area">
+        <h3 class="organization-unfiled">No area</h3><div class="organization-projects">${projectRows(unfiled)}</div>
+      </div>` : ""}
+    </div>`;
+}
+
+function setOrganizationExpanded(expanded) {
+  byId("task-organization").classList.toggle("expanded", expanded);
+  byId("organization-toggle").setAttribute("aria-expanded", String(expanded));
+}
+
+function taskRow(task, time, project) {
   const title = escapeHtml(task.title);
   const id = escapeHtml(task.id);
-  const dateTone = !task.done && task.date <= today
-    ? (task.date === today ? "is-today" : "is-overdue")
-    : "";
+  const label = task.date ? dueLabel(task.date) : "";
+  let dateTone = "";
+  if (!task.done && task.date) {
+    if (task.date === today) dateTone = "is-today";
+    else if (task.date < today) dateTone = "is-overdue";
+    else if (NEAR_DEADLINE_LABELS.includes(label)) dateTone = "is-soon";
+  }
+  const fullDate = task.date ? dateFormat.full.format(fromKey(task.date)) : "";
   const deadline = task.date
-    ? `<time class="date-badge ${dateTone}" datetime="${task.date}" aria-label="Deadline ${dateFormat.full.format(fromKey(task.date))}">${icon("calendar")}${dueLabel(task.date)}</time>`
+    ? `<time class="date-badge ${dateTone}" datetime="${task.date}" title="${fullDate}" aria-label="Deadline ${label}, ${fullDate}">${icon("calendar")}${label}</time>`
     : "<span></span>";
   return `
     <li class="task-row ${task.done ? "is-done" : ""}">
       <input class="task-check" type="checkbox" data-task-id="${id}" aria-label="${title}" ${task.done ? "checked" : ""}>
-      <span class="item-title">${title}</span>
+      <span class="task-description"><span class="item-title">${title}</span>${project ? `<span class="item-meta">${escapeHtml(project)}</span>` : ""}</span>
       ${deadline}
       <button type="button" class="icon-button edit-button" data-edit="task" data-id="${id}" aria-label="Edit ${title}">${icon("edit")}</button>
       ${time ? `<dl class="task-time task-time-inline" data-time-task="${id}" aria-label="Task time for ${title}">${timeBreakdown(time)}</dl>` : ""}
     </li>`;
 }
 
-function renderTaskList() {
+function renderTaskList(tasks) {
   for (const button of byId("task-filters").querySelectorAll("button")) {
     button.setAttribute("aria-pressed", String(button.dataset.filter === taskFilter));
   }
-  const groups = ["Overdue", "Today", "Upcoming", "No deadline", "Completed"].map((label) => ({ label, tasks: [] }));
-  const tasks = [...state.tasks].sort((a, b) => (a.date || "9999-12-31").localeCompare(b.date || "9999-12-31"));
-  for (const task of tasks) {
-    if (taskFilter === "open" && task.done) continue;
-    if (taskFilter === "completed" && !task.done) continue;
-    groups[taskGroupIndex(task)].tasks.push(task);
+  const visible = tasks.filter((task) => taskFilter === "all" || Boolean(task.done) === (taskFilter === "completed"))
+    .sort((a, b) => Number(Boolean(a.done)) - Number(Boolean(b.done)) || (a.date || "9999-12-31").localeCompare(b.date || "9999-12-31"));
+  const projects = state.projects ?? [];
+  const projectLabels = new Map();
+  if (taskScope.kind === "all") {
+    const areaNames = new Map((state.areas ?? []).map((area) => [area.id, area.title]));
+    for (const project of projects) projectLabels.set(project.id, [areaNames.get(project.areaId), project.title].filter(Boolean).join(" / "));
+  }
+  let groups;
+  if (taskScope.kind === "area") {
+    groups = projects.filter((project) => project.areaId === taskScope.id)
+      .sort((a, b) => a.title.localeCompare(b.title))
+      .map((project) => ({ label: project.title, tasks: visible.filter((task) => task.projectId === project.id) }));
+  } else {
+    groups = ["Overdue", "Today", "Upcoming", "No deadline", "Completed"].map((label) => ({ label, tasks: [] }));
+    for (const task of visible) groups[taskGroupIndex(task)].tasks.push(task);
   }
   const times = taskTimes();
   const content = groups.filter((group) => group.tasks.length).map((group) => `
     <section class="task-group">
-      <h3>${group.label}</h3><ul class="task-rows">${group.tasks.map((task) => taskRow(task, times.get(task.id))).join("")}</ul>
+      <h3>${escapeHtml(group.label)}</h3><ul class="task-rows">${group.tasks.map((task) => taskRow(task, times.get(task.id), projectLabels.get(task.projectId))).join("")}</ul>
     </section>`).join("");
   const emptyMessage = {
     all: "No tasks yet",
@@ -604,15 +701,39 @@ function renderUpcoming(entries) {
   byId("upcoming-list").innerHTML = upcoming.length
     ? `<div class="upcoming-list">${upcoming.map((entry) => {
         const date = fromKey(entry.date);
-        return `<button class="upcoming-item" type="button" data-jump="${entry.date}"
-          aria-label="${escapeHtml(entry.title)}, ${dateFormat.full.format(date)}, ${entryMeta(entry)}">
-          <time class="date-tile ${entry.kind}" datetime="${entry.date}">
+        const label = entry.kind === "task" ? dueLabel(entry.date) : "";
+        const soon = NEAR_DEADLINE_LABELS.includes(label);
+        const tile = soon ? `<span class="date-tile">${icon("clock")}</span>`
+          : `<time class="date-tile ${entry.kind}" datetime="${entry.date}">
             <strong>${date.getDate()}</strong><span>${dateFormat.monthShort.format(date)}</span>
-          </time>
-          <span class="upcoming-details"><span class="item-title">${escapeHtml(entry.title)}</span><span class="item-meta">${entryMeta(entry)}</span></span>
+          </time>`;
+        return `<button class="upcoming-item" type="button" data-jump="${entry.date}"
+          aria-label="${escapeHtml(entry.title)}, ${soon ? `${label}, ` : ""}${dateFormat.full.format(date)}, ${escapeHtml(entryMeta(entry))}">
+          ${tile}
+          <span class="upcoming-details"><span class="item-title">${escapeHtml(entry.title)}</span><span class="item-meta">${soon ? label : escapeHtml(entryMeta(entry))}</span></span>
         </button>`;
       }).join("")}</div>`
     : '<p class="empty">No upcoming deadlines or events.</p>';
+}
+
+function renderTasks() {
+  const kind = taskScope.kind;
+  const item = kind === "area" || kind === "project"
+    ? (state[collectionKey(kind)] ?? []).find(({ id }) => id === taskScope.id)
+    : null;
+  if ((kind === "area" || kind === "project") && !item) taskScope = { kind: "all", id: "" };
+  const focusKey = document.activeElement?.dataset.focusKey;
+  byId("task-list-title").textContent = item?.title ?? (taskScope.kind === "unassigned" ? "Unassigned" : "My tasks");
+  const tasks = tasksInScope();
+  const ids = new Set(tasks.map((task) => task.id));
+  const entries = datedEntries().filter((entry) =>
+    taskScope.kind === "all" || (entry.kind === "task" && ids.has(entry.id)) || (entry.kind === "session" && ids.has(entry.taskId))
+  );
+  renderOrganization();
+  renderMetrics(tasks);
+  renderTaskList(tasks);
+  renderUpcoming(entries.sort(compareEntries));
+  restoreItemFocus(byId("tasks-view"), focusKey);
 }
 
 function habitCheckbox(entry, scope) {
@@ -1056,6 +1177,7 @@ function switchCloudAccount(user) {
   if (byId("editor").open) byId("editor").close();
   dismissToast();
   taskFilter = "all";
+  taskScope = { kind: "all", id: "" };
 
   if (!user) {
     cloudAccount = null;
@@ -1127,9 +1249,7 @@ function render() {
   } else if (view === "habits") {
     renderHabits();
   } else {
-    renderMetrics();
-    renderTaskList();
-    renderUpcoming(datedEntries().sort(compareEntries));
+    renderTasks();
   }
 }
 
@@ -1162,11 +1282,50 @@ function shiftCalendar(direction) {
 }
 
 function collectionKey(kind) {
+  if (kind === "area") return "areas";
+  if (kind === "project") return "projects";
   if (kind === "habit") return "habits";
   return kind === "task" ? "tasks" : "events";
 }
 
-const itemLabels = { task: "Task", event: "Event", session: "Session", habit: "Habit" };
+const itemLabels = { task: "Task", event: "Event", session: "Session", habit: "Habit", area: "Area", project: "Project" };
+const itemPlaceholders = {
+  task: "e.g. Review project notes",
+  event: "e.g. Team meeting",
+  habit: "e.g. Morning walk",
+  area: "e.g. Homework",
+  project: "e.g. Physics",
+};
+
+function projectOptions() {
+  const areas = [...(state.areas ?? [])].sort((a, b) => a.title.localeCompare(b.title));
+  const projects = [...(state.projects ?? [])].sort((a, b) => a.title.localeCompare(b.title));
+  const areaIds = new Set(areas.map((area) => area.id));
+  const options = (items) => items.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.title)}</option>`).join("");
+  const groups = areas.map((area) => {
+    const children = options(projects.filter((project) => project.areaId === area.id));
+    return children ? `<optgroup label="${escapeHtml(area.title)}">${children}</optgroup>` : "";
+  }).join("");
+  const unfiled = options(projects.filter((project) => !areaIds.has(project.areaId)));
+  return '<option value="">Unassigned</option>' + groups + (unfiled ? `<optgroup label="No area">${unfiled}</optgroup>` : "");
+}
+
+function areaOptions() {
+  const areas = [...(state.areas ?? [])].sort((a, b) => a.title.localeCompare(b.title));
+  return '<option value="">No area</option>' + areas.map((area) =>
+    `<option value="${escapeHtml(area.id)}">${escapeHtml(area.title)}</option>`
+  ).join("");
+}
+
+function defaultTaskProject() {
+  if (view !== "tasks") return "";
+  if (taskScope.kind === "project") return taskScope.id;
+  if (taskScope.kind === "area") {
+    const projects = (state.projects ?? []).filter((project) => project.areaId === taskScope.id);
+    if (projects.length === 1) return projects[0].id;
+  }
+  return "";
+}
 
 function openEditor(kind, id, opener) {
   if (cloudAccount && cloudAccount.revision < 0) {
@@ -1177,13 +1336,16 @@ function openEditor(kind, id, opener) {
   if (id && !item) return;
   const isSession = kind === "session";
   const isHabit = kind === "habit";
+  const isTask = kind === "task";
+  const isProject = kind === "project";
+  const isArea = kind === "area";
   if (isSession && !state.tasks.length) {
     showToast("Create a task before scheduling a session.");
     return;
   }
   editing = { kind, id, draftId: id ?? makeId() };
   editorOpener = opener;
-  const timed = kind !== "task";
+  const timed = !isTask && !isArea && !isProject;
   const title = byId("item-title");
   const taskSelect = byId("linked-task");
   byId("editor-form").reset();
@@ -1194,7 +1356,7 @@ function openEditor(kind, id, opener) {
   byId("title-field").hidden = isSession;
   title.disabled = isSession;
   title.value = item?.title ?? "";
-  title.placeholder = isHabit ? "e.g. Morning walk" : timed ? "e.g. Team meeting" : "e.g. Review project notes";
+  title.placeholder = itemPlaceholders[kind] ?? "";
   byId("linked-task-field").hidden = !isSession;
   taskSelect.disabled = !isSession;
   taskSelect.required = isSession;
@@ -1202,7 +1364,23 @@ function openEditor(kind, id, opener) {
     taskSelect.innerHTML = taskOptions("Select a task");
     taskSelect.value = item?.taskId ?? (state.tasks.length === 1 ? state.tasks[0].id : "");
   }
+  const projectSelect = byId("task-project");
+  byId("task-project-field").hidden = projectSelect.disabled = !isTask;
+  if (isTask) {
+    projectSelect.innerHTML = projectOptions();
+    projectSelect.value = item ? item.projectId ?? "" : defaultTaskProject();
+    if (projectSelect.selectedIndex < 0) projectSelect.value = "";
+  }
+  const areaSelect = byId("project-area");
+  byId("project-area-field").hidden = areaSelect.disabled = !isProject;
+  if (isProject) {
+    areaSelect.innerHTML = areaOptions();
+    areaSelect.value = item?.areaId ?? opener?.dataset.newProject ?? "";
+    if (areaSelect.selectedIndex < 0) areaSelect.value = "";
+  }
   byId("date-label").textContent = isHabit ? "Start date" : timed ? "Date" : "Deadline (optional)";
+  byId("editor-dates").hidden = isArea || isProject;
+  byId("item-date").disabled = isArea || isProject;
   byId("item-date").required = timed;
   byId("item-date").value = isHabit ? item?.startDate ?? today : item?.date ?? (timed ? selectedDate : "");
   byId("editor-dates").classList.toggle("date-range", isHabit);
@@ -1234,7 +1412,17 @@ function openEditor(kind, id, opener) {
     delete timeDetail.dataset.timeTask;
   }
   byId("delete-item").hidden = !item;
-  byId("delete-label").textContent = isHabit ? "Delete habit" : "Delete";
+  byId("delete-label").textContent = isHabit || isArea || isProject ? `Delete ${kind}` : "Delete";
+  const deleteHint = byId("organization-delete-hint");
+  let hint = "";
+  if (item && isArea && (state.projects ?? []).some((project) => project.areaId === item.id)) {
+    hint = "Deleting this area moves its projects to No area.";
+  }
+  if (item && isProject && state.tasks.some((task) => task.projectId === item.id)) {
+    hint = "Deleting this project moves its tasks to Unassigned.";
+  }
+  deleteHint.textContent = hint;
+  deleteHint.hidden = !hint;
   byId("save-item").textContent = item ? "Save changes" : isSession ? "Schedule session" : `Add ${kind}`;
   validateEditor();
   byId("editor").showModal();
@@ -1341,6 +1529,11 @@ function validateEditor() {
   const taskSelect = byId("linked-task");
   const missingTask = kind === "session" && taskSelect.value && !state.tasks.some((task) => task.id === taskSelect.value);
   taskSelect.setCustomValidity(missingTask ? "Select a task that still exists." : "");
+  for (const [field, key, label] of [["task-project", "projects", "project"], ["project-area", "areas", "area"]]) {
+    const select = byId(field);
+    const missing = !select.disabled && select.value && !(state[key] ?? []).some((item) => item.id === select.value);
+    select.setCustomValidity(missing ? `Choose an existing ${label}.` : "");
+  }
   const date = byId("item-date").value;
   const start = byId("start-time");
   const end = byId("end-time");
@@ -1357,15 +1550,29 @@ async function restoreItems(removed) {
   const result = await updateState((latest, now, details) => {
     const restored = { ...latest };
     let count = 0;
-    for (const key of ["tasks", "events", "habits", "focusSessions"]) {
+    for (const key of ["areas", "projects", "tasks", "events", "habits", "focusSessions"]) {
       if (!removed[key]?.length) continue;
       restored[key] = [...(latest[key] ?? [])];
       for (const { item, index } of removed[key]) {
         if (item.taskId && !restored.tasks.some((task) => task.id === item.taskId)) continue;
         if (restored[key].some((record) => record.id === item.id)) continue;
-        restored[key].splice(index, 0, item);
+        let record = item;
+        if (key === "projects" && item.areaId && !(restored.areas ?? []).some((area) => area.id === item.areaId)) {
+          record = { ...item, areaId: "" };
+        }
+        if (key === "tasks" && item.projectId && !(restored.projects ?? []).some((project) => project.id === item.projectId)) {
+          record = { ...item, projectId: "" };
+        }
+        restored[key].splice(index, 0, record);
         count++;
       }
+    }
+    if (count && removed.detached) {
+      const { collection, field, parentId, ids } = removed.detached;
+      const originalIds = new Set(ids);
+      restored[collection] = (restored[collection] ?? []).map((record) =>
+        originalIds.has(record.id) && !record[field] ? { ...record, [field]: parentId } : record
+      );
     }
     details.restored = count;
     return count ? restored : latest;
@@ -1410,6 +1617,7 @@ byId("sync-account")?.addEventListener("click", async () => {
 });
 
 byId("new-task").addEventListener("click", (event) => openEditor("task", null, event.currentTarget));
+byId("new-area").addEventListener("click", (event) => openEditor("area", null, event.currentTarget));
 byId("new-habit").addEventListener("click", (event) => openEditor("habit", null, event.currentTarget));
 byId("new-event").addEventListener("click", (event) => openEditor("event", null, event.currentTarget));
 byId("schedule-task").addEventListener("click", (event) => openEditor("session", null, event.currentTarget));
@@ -1454,7 +1662,27 @@ byId("task-filters").addEventListener("click", (event) => {
   const filter = event.target.closest("[data-filter]")?.dataset.filter;
   if (!filter) return;
   taskFilter = filter;
-  renderTaskList();
+  renderTaskList(tasksInScope());
+});
+
+byId("organization-toggle").addEventListener("click", (event) => {
+  setOrganizationExpanded(event.currentTarget.getAttribute("aria-expanded") !== "true");
+});
+
+byId("task-organization").addEventListener("click", (event) => {
+  const create = event.target.closest("[data-new-project]");
+  if (create) {
+    openEditor("project", null, create);
+    return;
+  }
+  const scope = event.target.closest("[data-task-scope]");
+  if (!scope) return;
+  taskScope = { kind: scope.dataset.taskScope, id: scope.dataset.scopeId };
+  renderTasks();
+  if (window.matchMedia("(max-width: 900px)").matches) {
+    setOrganizationExpanded(false);
+    byId("task-list-title").focus();
+  }
 });
 
 byId("task-list").addEventListener("click", (event) => {
@@ -1586,7 +1814,10 @@ byId("editor-form").addEventListener("submit", async (event) => {
       endDate: byId("habit-end-date").value,
       weekdays: selectedHabitDays(),
       type: selectedHabitType(),
-    } : { date }),
+    } : {}),
+    ...((kind === "task" || kind === "event" || kind === "session") && { date }),
+    ...(kind === "task" && { projectId: byId("task-project").value }),
+    ...(kind === "project" && { areaId: byId("project-area").value }),
     ...(kind === "session" ? { taskId: byId("linked-task").value } : { title: byId("item-title").value.trim() }),
     ...((kind === "session" || kind === "event") && { start: byId("start-time").value, end: byId("end-time").value }),
   };
@@ -1600,6 +1831,14 @@ byId("editor-form").addEventListener("submit", async (event) => {
     const task = item.taskId ? latest.tasks.find((record) => record.id === item.taskId) : null;
     if (kind === "session" && !task) {
       details.missingTask = true;
+      return latest;
+    }
+    if (item.projectId && !(latest.projects ?? []).some((project) => project.id === item.projectId)) {
+      details.missingLink = "task-project";
+      return latest;
+    }
+    if (item.areaId && !(latest.areas ?? []).some((area) => area.id === item.areaId)) {
+      details.missingLink = "project-area";
       return latest;
     }
     let updated = item;
@@ -1625,15 +1864,26 @@ byId("editor-form").addEventListener("submit", async (event) => {
   byId("save-item").disabled = false;
   byId("delete-item").disabled = false;
   if (!result) return;
-  if (result.missingTask) {
+  if (result.missingTask || result.missingLink) {
     validateEditor();
-    byId("linked-task").reportValidity();
+    byId(result.missingLink ?? "linked-task").reportValidity();
     return;
   }
   if (result.saved && item.date && kind !== "task" && view === "calendar") selectDate(fromKey(item.date));
-  if (result.saved && !id && kind === "task" && taskFilter === "completed") {
-    taskFilter = "all";
-    render();
+  if (result.saved && view === "tasks") {
+    if (!id && (kind === "project" || kind === "area")) {
+      taskScope = { kind, id: item.id };
+      setOrganizationExpanded(true);
+      renderTasks();
+    } else if (kind === "task") {
+      const resetFilter = !id && taskFilter === "completed";
+      const moved = !tasksInScope().some((task) => task.id === item.id);
+      if (resetFilter) taskFilter = "all";
+      if (moved) {
+        taskScope = item.projectId ? { kind: "project", id: item.projectId } : { kind: "unassigned", id: "" };
+      }
+      if (resetFilter || moved) renderTasks();
+    }
   }
   byId("editor").close();
   const label = itemLabels[kind];
@@ -1648,14 +1898,12 @@ byId("editor").addEventListener("close", () => {
   if (!editing || byId("editor").open) return;
   if (editorOpener?.isConnected) {
     editorOpener.focus();
-  } else if (editing?.id) {
+  } else {
     const key = editorOpener?.dataset.focusKey;
     const selector = key ? `[data-focus-key="${CSS.escape(key)}"]`
-      : `[data-edit="${editing.kind}"][data-id="${CSS.escape(editing.id)}"]`;
-    const button = byId(`${view}-view`).querySelector(selector);
+      : editing.id ? `[data-edit="${editing.kind}"][data-id="${CSS.escape(editing.id)}"]` : "";
+    const button = selector ? byId(`${view}-view`).querySelector(selector) : null;
     (button && !button.closest("[hidden]") ? button : byId(views[view].primaryAction)).focus();
-  } else {
-    byId(views[view].primaryAction).focus();
   }
   editing = null;
   editorOpener = null;
@@ -1677,6 +1925,16 @@ byId("delete-item").addEventListener("click", async () => {
     const removed = { [key]: [{ item: records[index], index }] };
     details.removed = removed;
     const next = { ...latest, [key]: records.filter((item) => item.id !== id) };
+    if (kind === "area" || kind === "project") {
+      const collection = kind === "area" ? "projects" : "tasks";
+      const field = kind === "area" ? "areaId" : "projectId";
+      const items = latest[collection] ?? [];
+      const ids = items.filter((item) => item[field] === id).map((item) => item.id);
+      if (ids.length) {
+        removed.detached = { collection, field, parentId: id, ids };
+        next[collection] = items.map((item) => item[field] === id ? { ...item, [field]: "" } : item);
+      }
+    }
     if (kind === "task") {
       removed.events = latest.events.flatMap((event, index) => event.taskId === id ? [{ item: event, index }] : []);
       next.events = latest.events.filter((event) => event.taskId !== id);
@@ -1703,7 +1961,10 @@ byId("delete-item").addEventListener("click", async () => {
   const label = itemLabels[kind];
   const removed = result.removed;
   const hasSessions = removed?.events?.length || removed?.focusSessions?.length;
-  const message = hasSessions ? "Task and its sessions deleted." : `${label} deleted.`;
+  let message = hasSessions ? "Task and its sessions deleted." : `${label} deleted.`;
+  if (removed?.detached) {
+    message = kind === "area" ? "Area deleted. Projects moved to No area." : "Project deleted. Tasks moved to Unassigned.";
+  }
   showToast(removed ? message : `${label} was already removed.`, removed ? () => restoreItems(removed) : null);
 });
 

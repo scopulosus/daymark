@@ -4,3 +4,4 @@ window.DAYMARK_FIREBASE_CONFIG = {
     "projectId":  "darymark",
     "appId":  "1:471221077164:web:1bbce82fa81399330d0b09"
 };
+window.DAYMARK_MCP_URL = "https://daymark-mcp.daymark-connector.workers.dev/mcp";
